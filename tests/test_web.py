@@ -146,3 +146,16 @@ def test_rejects_cross_site_embedding(ctx):
     app.get("/live/sub.mp4", headers={"Sec-Fetch-Site": "same-site"}, status=403)
     app.get(url, headers={"Sec-Fetch-Site": "same-origin"}, status=200)
     app.get(url, headers={"Sec-Fetch-Site": "none"}, status=200)
+
+
+def test_live_uses_current_camera_ip(ctx, monkeypatch):
+    cfg, idx, state, app = ctx
+    state.camera_ip = "192.168.1.20"
+    seen = []
+
+    def fake_stream(c, quality, limiter):
+        seen.append(c.camera_ip)
+        yield b"x"
+    monkeypatch.setattr("imocam.web.stream_live", fake_stream)
+    app.get("/live/sub.mp4")
+    assert seen == ["192.168.1.20"]

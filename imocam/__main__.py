@@ -10,7 +10,8 @@ from pathlib import Path
 import waitress
 
 from .config import ConfigError, load_config
-from .dahua import DahuaClient
+from .dahua import CameraError, DahuaClient
+from .discover import find_camera, load_saved_ip, save_ip
 from .index import ClipIndex
 from .logsetup import setup_logging
 from .state import ServiceState
@@ -26,15 +27,26 @@ def needs_full_scan(last_full: datetime | None, now: datetime) -> bool:
 
 
 def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event) -> None:
-    def factory():
-        return DahuaClient(cfg.sdk_dir, cfg.camera_ip, cfg.camera_port, cfg.username,
-                           cfg.password)
+    def factory(ip: str):
+        return DahuaClient(cfg.sdk_dir, ip, cfg.camera_port, cfg.username, cfg.password)
+
+    def read_serial(host: str) -> str | None:
+        try:
+            with factory(host) as cam:
+                return cam.serial
+        except CameraError:
+            return None
+
+    def discover() -> str | None:
+        return find_camera(state.camera_ip or cfg.camera_ip, cfg.camera_port,
+                           cfg.camera_serial, read_serial)
     last_full = None
     while not stop.is_set():
         now = datetime.now()
         full = needs_full_scan(last_full, now)
         try:
-            run_cycle(factory, index, cfg, state, now, full_scan=full)
+            run_cycle(factory, index, cfg, state, now, full_scan=full, discover=discover,
+                      on_ip_change=lambda ip: save_ip(cfg.data_dir, ip))
             if full and state.camera_online:
                 last_full = now
         except Exception:  # keep the loop alive whatever happens
@@ -54,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
     setup_logging(cfg.data_dir, [cfg.password])
     index = ClipIndex(Path(cfg.data_dir) / "imocam.db")
-    state = ServiceState()
+    state = ServiceState(camera_ip=load_saved_ip(cfg.data_dir) or cfg.camera_ip)
     stop = threading.Event()
     threading.Thread(target=sync_loop, args=(cfg, index, state, stop), name="sync",
                      daemon=True).start()

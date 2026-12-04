@@ -156,7 +156,7 @@ def cfg_for(d):
 def test_run_cycle_camera_down(tmp_path):
     idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
 
-    def factory():
+    def factory(ip):
         raise CameraError("login failed")
     run_cycle(factory, idx, cfg_for(tmp_path), state, NOW)
     assert state.camera_online is False and "login failed" in state.last_error
@@ -166,14 +166,14 @@ def test_run_cycle_disk_low(tmp_path, monkeypatch):
     idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
     monkeypatch.setattr(sync, "disk_ok", lambda d, m: False)
     called = []
-    run_cycle(lambda: called.append(1), idx, cfg_for(tmp_path), state, NOW)
+    run_cycle(lambda ip: called.append(1), idx, cfg_for(tmp_path), state, NOW)
     assert called == [] and state.last_error == "disk low"
 
 
 def test_run_cycle_success_updates_state(env):
     d, idx, src = env
     state = ServiceState()
-    run_cycle(lambda: FakeClient([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW,
+    run_cycle(lambda ip: FakeClient([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW,
               full_scan=True)
     assert state.camera_online and state.last_error is None and state.last_downloaded == 1
     assert state.last_sync == NOW and state.snapshot()["last_sync"] == NOW.isoformat()
@@ -188,5 +188,35 @@ def test_run_cycle_marks_online_during_long_sync(env):
         def download(self, clip, dest, timeout_s=300):
             seen.append(state.camera_online)
             super().download(clip, dest, timeout_s)
-    run_cycle(lambda: Watching([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW)
+    run_cycle(lambda ip: Watching([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW)
     assert seen == [True]
+
+
+def test_run_cycle_rediscovers_ip(env):
+    d, idx, src = env
+    state = ServiceState()
+    tried, changed = [], []
+
+    def factory(ip):
+        tried.append(ip)
+        if ip != "192.168.1.20":
+            raise CameraError("no route")
+        return FakeClient([rc(NOW - timedelta(hours=1))], src)
+    run_cycle(factory, idx, cfg_for(d), state, NOW, discover=lambda: "192.168.1.20",
+              on_ip_change=changed.append)
+    assert tried == ["192.168.1.12", "192.168.1.20"] and changed == ["192.168.1.20"]
+    assert state.camera_ip == "192.168.1.20" and state.camera_online and idx.count_ok() == 1
+
+
+def test_run_cycle_wrong_serial_triggers_discovery(env):
+    d, idx, src = env
+    state = ServiceState()
+    cfg = Config(camera_ip="192.168.1.12", password="pw", data_dir=d, camera_serial="GOOD")
+
+    def factory(ip):
+        c = FakeClient([rc(NOW - timedelta(hours=1))], src)
+        c.serial = "GOOD" if ip == "192.168.1.30" else "OTHER"
+        return c
+    run_cycle(factory, idx, cfg, state, NOW, discover=lambda: "192.168.1.30",
+              on_ip_change=lambda ip: None)
+    assert state.camera_ip == "192.168.1.30" and idx.count_ok() == 1

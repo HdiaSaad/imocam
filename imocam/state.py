@@ -8,6 +8,7 @@ from datetime import datetime
 
 @dataclass
 class ServiceState:
+    camera_ip: str = ""
     camera_online: bool = False
     last_sync: datetime | None = None
     last_error: str | None = None
@@ -17,6 +18,7 @@ class ServiceState:
     def snapshot(self) -> dict:
         with self.lock:
             return {
+                "camera_ip": self.camera_ip,
                 "camera_online": self.camera_online,
                 "last_sync": self.last_sync.isoformat() if self.last_sync else None,
                 "last_error": self.last_error,

@@ -16,6 +16,7 @@ class Config:
     camera_ip: str
     password: str
     username: str = "admin"
+    camera_serial: str = ""
     camera_port: int = 37777
     rtsp_port: int = 554
     data_dir: Path = Path("data")
@@ -29,7 +30,8 @@ class Config:
 
 
 _CAMERA_KEYS = {"ip": "camera_ip", "username": "username", "password": "password",
-                "port": "camera_port", "rtsp_port": "rtsp_port"}
+                "port": "camera_port", "rtsp_port": "rtsp_port",
+                "serial": "camera_serial"}
 _PATH_FIELDS = ("data_dir", "ffmpeg_path", "sdk_dir")
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -71,7 +72,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState) -> bottle.Bottl
     def live_view(quality):
         if quality not in QUALITIES:
             bottle.abort(404, "unknown quality")
-        gen = stream_live(cfg, quality, limiter)
+        live_cfg = replace(cfg, camera_ip=state.camera_ip or cfg.camera_ip)
+        gen = stream_live(live_cfg, quality, limiter)
         try:
             first = next(gen)
         except LiveBusy:

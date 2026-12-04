@@ -120,9 +120,16 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
     return SyncResult(downloaded, errors[0] if errors else None)
 
 
-def run_cycle(client_factory: Callable[[], AbstractContextManager[CameraClient]],
+def _check_serial(client, cfg: Config) -> None:
+    serial = getattr(client, "serial", "")
+    if cfg.camera_serial and serial and serial != cfg.camera_serial:
+        raise CameraError(f"device at this IP is {serial}, not {cfg.camera_serial}")
+
+
+def run_cycle(client_factory: Callable[[str], AbstractContextManager[CameraClient]],
               index: ClipIndex, cfg: Config, state: ServiceState, now: datetime,
-              full_scan: bool = False) -> None:
+              full_scan: bool = False, discover: Callable[[], str | None] | None = None,
+              on_ip_change: Callable[[str], None] | None = None) -> None:
     data_dir = Path(cfg.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     if not disk_ok(data_dir, int(cfg.min_free_gb * GB)):
@@ -130,18 +137,38 @@ def run_cycle(client_factory: Callable[[], AbstractContextManager[CameraClient]]
             state.last_error = "disk low"
         log.warning("free disk below %s GB, not syncing", cfg.min_free_gb)
         return
-    try:
-        with client_factory() as client:
+    cap = int(cfg.disk_cap_gb * GB)
+
+    def attempt(ip: str) -> SyncResult:
+        with client_factory(ip) as client:
+            _check_serial(client, cfg)
             with state.lock:  # logged in: show online now, a cycle can take ~15 min
                 state.camera_online = True
-            result = sync_once(client, index, data_dir, cfg.ffmpeg_path, now, cfg.backfill_days,
-                               full_scan=full_scan, cap_bytes=int(cfg.disk_cap_gb * GB))
+            return sync_once(client, index, data_dir, cfg.ffmpeg_path, now, cfg.backfill_days,
+                             full_scan=full_scan, cap_bytes=cap)
+
+    ip = state.camera_ip or cfg.camera_ip
+    try:
+        result = attempt(ip)
     except CameraError as e:
-        log.warning("camera unreachable: %s", e)
+        new_ip = discover() if discover else None
+        if not new_ip or new_ip == ip:
+            log.warning("camera unreachable: %s", e)
+            with state.lock:
+                state.camera_online, state.last_error = False, str(e)
+            return
+        log.info("camera moved from %s to %s", ip, new_ip)
         with state.lock:
-            state.camera_online, state.last_error = False, str(e)
-        return
-    enforce_cap(index, data_dir, int(cfg.disk_cap_gb * GB))
+            state.camera_ip = new_ip
+        if on_ip_change:
+            on_ip_change(new_ip)
+        try:
+            result = attempt(new_ip)
+        except CameraError as e2:
+            with state.lock:
+                state.camera_online, state.last_error = False, str(e2)
+            return
+    enforce_cap(index, data_dir, cap)
     with state.lock:
         state.camera_online = True
         state.last_sync = now
