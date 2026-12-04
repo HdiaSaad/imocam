@@ -60,3 +60,12 @@ def test_total_bytes_only_ok(tmp_path):
 def test_persists_across_instances(tmp_path):
     ClipIndex(tmp_path / "i.db").add(clip("a", datetime(2026, 12, 4, 9, 0, 0)))
     assert ClipIndex(tmp_path / "i.db").known("a")
+
+
+def test_oldest_ok_start(tmp_path):
+    idx = ClipIndex(tmp_path / "i.db")
+    assert idx.oldest_ok_start() is None
+    idx.add(clip("b", datetime(2026, 12, 4, 11)))
+    idx.add(clip("a", datetime(2026, 12, 4, 9)))
+    idx.add(clip("z", datetime(2026, 12, 4, 8), status="pruned"))
+    assert idx.oldest_ok_start() == datetime(2026, 12, 4, 9)

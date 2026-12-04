@@ -11,7 +11,7 @@ import waitress
 
 from .config import ConfigError, load_config
 from .dahua import CameraError, DahuaClient
-from .discover import find_camera, load_saved_ip, save_ip
+from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
 from .instance import acquire_instance_lock
 from .logsetup import setup_logging
@@ -48,7 +48,8 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
         full = needs_full_scan(last_full, now, state.backlog)
         try:
             run_cycle(factory, index, cfg, state, now, full_scan=full, discover=discover,
-                      on_ip_change=lambda ip: save_ip(cfg.data_dir, ip))
+                      on_ip_change=lambda ip: save_ip(cfg.data_dir, ip),
+                      verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port))
             if full and state.camera_online:
                 last_full = now
         except Exception:  # keep the loop alive whatever happens

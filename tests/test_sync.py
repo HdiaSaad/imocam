@@ -285,3 +285,85 @@ def test_run_cycle_exposes_backlog(env):
     clips = [rc(NOW - timedelta(minutes=m)) for m in range(30, 30 + 25 * 2, 2)]
     run_cycle(lambda ip: FakeClient(clips, src), idx, cfg_for(d), state, NOW)
     assert state.backlog == 5 and state.snapshot()["backlog"] == 5
+
+
+# --- minor fixes -------------------------------------------------------------
+
+def test_same_times_different_clips_get_distinct_files(env):
+    d, idx, src = env
+    s = NOW - timedelta(hours=1)
+    a = RemoteClip("/mnt/sd/a[M].dav", s, s + timedelta(seconds=40), 100, 2)
+    b = RemoteClip("/mnt/sd/a[R].dav", s, s + timedelta(seconds=40), 100, 2)
+    sync_once(FakeClient([a, b], src), idx, d, FFMPEG, NOW, 30)
+    rows = idx.list_day(s.date())
+    assert len(rows) == 2 and rows[0].mp4_rel != rows[1].mp4_rel
+    assert all((d / r.mp4_rel).exists() for r in rows)
+
+
+def test_one_failing_day_window_does_not_abort_scan(env):
+    d, idx, src = env
+    old = rc(NOW - timedelta(days=3))
+
+    class OneBadDay(FakeClient):
+        def query(self, start, end):
+            if start.date() == NOW.date():
+                raise CameraError("query timeout")
+            return super().query(start, end)
+    r = sync_once(OneBadDay([old], src), idx, d, FFMPEG, NOW, 30, full_scan=True)
+    assert r.downloaded == 1 and r.error and "query timeout" in r.error
+
+
+def test_camera_lost_midcycle_marks_offline(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
+    state = ServiceState()
+    run_cycle(lambda ip: FakeClient(clips, src, fail={c.sd_path for c in clips}), idx,
+              cfg_for(d), state, NOW)
+    assert state.camera_online is False and state.last_error
+
+
+def test_unexpected_error_updates_state_then_raises(env):
+    d, idx, src = env
+    state = ServiceState(camera_online=True)
+
+    class Broken(FakeClient):
+        def query(self, start, end):
+            raise RuntimeError("bug")
+    with pytest.raises(RuntimeError):
+        run_cycle(lambda ip: Broken([], src), idx, cfg_for(d), state, NOW)
+    assert state.camera_online is False and "bug" in state.last_error
+
+
+def test_low_disk_still_prunes_to_cap(env, monkeypatch):
+    d, idx, src = env
+    from imocam.models import LocalClip
+    for h in range(3):
+        idx.add(LocalClip(f"x{h}", NOW - timedelta(hours=5 - h), NOW, 2 * 1024 ** 3, "", ""))
+    monkeypatch.setattr(sync, "disk_ok", lambda *a: False)
+    from dataclasses import replace
+    run_cycle(lambda ip: FakeClient([], src), idx, replace(cfg_for(d), disk_cap_gb=5),
+              ServiceState(), NOW)
+    assert idx.count_ok() == 2
+
+
+def test_clips_deleted_in_explorer_are_forgotten(env):
+    d, idx, src = env
+    c = rc(NOW - timedelta(hours=1))
+    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 30)
+    row = idx.list_day(c.start.date())[0]
+    (d / row.mp4_rel).unlink()
+    run_cycle(lambda ip: FakeClient([c], src), idx, cfg_for(d), ServiceState(), NOW)
+    assert idx.count_ok() == 0 and idx.get(row.id).status == "deleted"
+
+
+def test_wrong_mac_at_known_ip_never_gets_the_password(env):
+    d, idx, src = env
+    logins = []
+
+    def factory(ip):
+        logins.append(ip)
+        return FakeClient([], src)
+    state = ServiceState()
+    run_cycle(factory, idx, cfg_for(d), state, NOW, verify_ip=lambda ip: ip == "192.168.1.20",
+              discover=lambda: "192.168.1.20")
+    assert logins == ["192.168.1.20"] and state.camera_ip == "192.168.1.20"

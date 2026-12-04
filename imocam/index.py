@@ -88,6 +88,10 @@ class ClipIndex:
         return [_row(r) for r in self._q(
             f"SELECT {_COLS} FROM clips WHERE status='ok' ORDER BY start ASC")]
 
+    def oldest_ok_start(self) -> datetime | None:
+        r = self._q("SELECT start FROM clips WHERE status='ok' ORDER BY start ASC LIMIT 1")
+        return datetime.fromisoformat(r[0][0]) if r else None
+
     def total_bytes(self) -> int:
         return self._q("SELECT COALESCE(SUM(size_bytes),0) FROM clips WHERE status='ok'")[0][0]
 

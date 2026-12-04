@@ -35,7 +35,7 @@ def test_stream_live_kills_ffmpeg_when_viewer_leaves(monkeypatch):
             self.killed = False
             self.chunks = [b"a", b"b", b"c"]
 
-        def read(self, n):
+        def read1(self, n):  # read() would wait for a full 64 KiB: latency
             return self.chunks.pop(0) if self.chunks else b""
 
         def poll(self):

@@ -58,6 +58,17 @@ def arp_table() -> dict[str, str]:
     return parse_arp(r.stdout)
 
 
+def ip_matches_mac(ip: str, mac: str, port: int,
+                   arp: Callable[[], dict[str, str]] = arp_table,
+                   probe: Callable[..., list[str]] | None = None) -> bool:
+    """True if the device at `ip` has the camera's MAC (checked before sending the
+    password). Connecting first fills the ARP cache. Without a configured MAC: True."""
+    if not mac:
+        return True
+    (probe or scan_port)([ip], port)
+    return arp().get(ip) == normalize_mac(mac)
+
+
 def find_camera(known_ip: str, port: int, serial: str,
                 read_serial: Callable[[str], str | None], mac: str = "",
                 arp: Callable[[], dict[str, str]] = arp_table) -> str | None:

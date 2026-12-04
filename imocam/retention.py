@@ -32,5 +32,18 @@ def enforce_cap(index: ClipIndex, data_dir: Path, cap_bytes: int) -> int:
     return pruned
 
 
+def reconcile_missing(index: ClipIndex, data_dir: Path) -> int:
+    """Forget clips whose video was deleted outside imocam (e.g. in Explorer)."""
+    gone = 0
+    for clip in index.oldest_ok():
+        if clip.mp4_rel and not (Path(data_dir) / clip.mp4_rel).exists():
+            remove_files(data_dir, clip)  # the thumbnail too
+            index.mark(clip.id, "deleted")
+            gone += 1
+    if gone:
+        log.info("%d clips were deleted outside imocam", gone)
+    return gone
+
+
 def disk_ok(data_dir: Path, min_free_bytes: int) -> bool:
     return shutil.disk_usage(data_dir).free >= min_free_bytes

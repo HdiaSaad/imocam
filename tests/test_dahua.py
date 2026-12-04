@@ -84,3 +84,15 @@ def test_wait_times_out_even_with_slow_progress():
         return True, 10_000, state["got"]
     with pytest.raises(CameraError, match="timed out"):
         wait_for_download(pos, 100, clock=clock.now, sleep=clock.sleep)
+
+
+def test_query_splits_full_windows():
+    t0 = datetime(2026, 12, 4)
+    clips = [RemoteClip(f"c{i}", t0 + timedelta(minutes=i), t0 + timedelta(minutes=i, seconds=30), 1, 2)
+             for i in range(10)]
+
+    def fetch(lo, hi):
+        return [c for c in clips if lo <= c.start <= hi][:4]  # capacity 4
+    from imocam.dahua import split_query
+    got = split_query(fetch, t0, t0 + timedelta(minutes=20), capacity=4)
+    assert sorted(c.sd_path for c in got) == sorted(c.sd_path for c in clips)

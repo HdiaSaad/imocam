@@ -74,3 +74,15 @@ def test_saved_ip_roundtrip(tmp_path):
     assert load_saved_ip(tmp_path) is None
     save_ip(tmp_path, "192.168.1.20")
     assert load_saved_ip(tmp_path) == "192.168.1.20"
+
+
+def test_ip_matches_mac():
+    from imocam.discover import ip_matches_mac
+    probed = []
+    probe = lambda hosts, port, **k: probed.extend(hosts) or hosts
+    assert ip_matches_mac("192.168.1.20", MAC, 37777, arp=lambda: {"192.168.1.20": MAC}, probe=probe)
+    assert not ip_matches_mac("192.168.1.5", MAC, 37777,
+                              arp=lambda: {"192.168.1.5": "98-4e-8a-03-a5-56"}, probe=probe)
+    assert not ip_matches_mac("192.168.1.7", MAC, 37777, arp=lambda: {}, probe=probe)
+    assert ip_matches_mac("192.168.1.7", "", 37777, arp=lambda: {}, probe=probe)  # no MAC set
+    assert probed[0] == "192.168.1.20"  # connecting first fills the ARP cache

@@ -11,7 +11,7 @@ import os
 import threading
 import time
 from ctypes import wintypes as W
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -82,6 +82,24 @@ def wait_for_download(get_pos: Callable[[], tuple[bool, int, int]], timeout_s: f
         if now - start >= timeout_s:
             raise CameraError(f"download timed out at {got}/{total} KB")
         sleep(poll_s)
+
+
+def split_query(fetch: Callable[[datetime, datetime], list[RemoteClip]], start: datetime,
+                end: datetime, capacity: int,
+                min_span: timedelta = timedelta(minutes=1)) -> list[RemoteClip]:
+    """fetch() returns at most `capacity` results; a full answer may be truncated, so the
+    window is halved until every part fits."""
+    clips = fetch(start, end)
+    if len(clips) < capacity or end - start <= min_span:
+        if len(clips) >= capacity:
+            log.warning("record query %s..%s may be truncated", start, end)
+        return clips
+    mid = start + (end - start) / 2
+    mid = mid.replace(microsecond=0)
+    merged = {c.sd_path: c for c in split_query(fetch, start, mid, capacity, min_span)}
+    merged.update({c.sd_path: c for c in split_query(fetch, mid + timedelta(seconds=1), end,
+                                                       capacity, min_span)})
+    return list(merged.values())
 
 
 class CameraClient(Protocol):
@@ -156,6 +174,10 @@ class DahuaClient:
             self._login = 0
 
     def query(self, start: datetime, end: datetime) -> list[RemoteClip]:
+        clips = split_query(self._query_once, start, end, self.QUERY_CAPACITY)
+        return sorted(clips, key=lambda c: c.start)
+
+    def _query_once(self, start: datetime, end: datetime) -> list[RemoteClip]:
         arr = (NET_RECORDFILE_INFO * self.QUERY_CAPACITY)()
         n = C.c_int(0)
         a, b = net_time(start), net_time(end)
@@ -174,7 +196,7 @@ class DahuaClient:
             C.memmove(C.byref(kept), C.byref(r), C.sizeof(r))
             self._records[c.sd_path] = kept
             clips.append(c)
-        return sorted(clips, key=lambda c: c.start)
+        return clips
 
     def download(self, clip: RemoteClip, dest: Path, timeout_s: float | None = None) -> None:
         rec = self._records.get(clip.sd_path)

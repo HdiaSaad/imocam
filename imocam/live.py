@@ -62,7 +62,7 @@ def stream_live(cfg: Config, quality: str, limiter: LiveLimiter) -> Iterator[byt
         log.info("live view started (%s)", quality)
         try:
             while True:
-                data = proc.stdout.read(CHUNK)
+                data = proc.stdout.read1(CHUNK)  # whatever is ready: no added latency
                 if not data:
                     break
                 yield data

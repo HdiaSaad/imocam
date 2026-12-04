@@ -1,6 +1,7 @@
 """Copy new motion clips from the camera's SD card to the PC."""
 from __future__ import annotations
 
+import hashlib
 import logging
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from .dahua import CameraClient, CameraError
 from .index import ClipIndex
 from .media import MediaError, remux, thumbnail
 from .models import LocalClip, RemoteClip
-from .retention import disk_ok, enforce_cap
+from .retention import disk_ok, enforce_cap, reconcile_missing
 from .state import ServiceState
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ class SyncResult:
     downloaded: int
     error: str | None
     backlog: int = 0  # missing clips left for later cycles
+    camera_lost: bool = False  # the camera stopped answering during the cycle
 
 
 def query_days(window_start: datetime, now: datetime) -> list[tuple[datetime, datetime]]:
@@ -54,6 +56,10 @@ def local_paths(clip: RemoteClip) -> tuple[str, str]:
 
 def _fetch(client: CameraClient, clip: RemoteClip, data_dir: Path, ffmpeg: Path) -> LocalClip:
     mp4_rel, jpg_rel = local_paths(clip)
+    if (data_dir / mp4_rel).exists():  # another clip with the same start/end seconds
+        tag = hashlib.sha1(clip.sd_path.encode()).hexdigest()[:6]
+        mp4_rel, jpg_rel = (f"{r.rsplit('.', 1)[0]}-{tag}.{r.rsplit('.', 1)[1]}"
+                            for r in (mp4_rel, jpg_rel))
     mp4, jpg = data_dir / mp4_rel, data_dir / jpg_rel
     tmp = data_dir / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
@@ -113,25 +119,30 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
         scan_start = datetime.combine((now - timedelta(days=1)).date(), datetime.min.time())
 
     remote: dict[str, RemoteClip] = {}
-    try:
-        for lo, hi in query_days(scan_start, now):
+    windows = query_days(scan_start, now)
+    query_errors = []
+    for lo, hi in windows:
+        try:
             for c in client.query(lo, hi):
                 remote[c.sd_path] = c
-    except CameraError as e:
-        return SyncResult(0, str(e))
+        except CameraError as e:  # skip that day, keep the others
+            log.warning("query %s failed: %s", lo.date(), e)
+            query_errors.append(f"{lo.date()}: {e}")
+    if len(query_errors) == len(windows):
+        return SyncResult(0, query_errors[0], camera_lost=True)
 
     candidates = list(reversed(select_new(list(remote.values()), index, now)))
     downloaded = attempts = handled = 0
     pending: tuple[RemoteClip, str] | None = None  # failed, verdict not known yet
-    error: str | None = None
-    stopped = False
+    error: str | None = query_errors[0] if query_errors else None
+    stopped = lost = False
     for clip in candidates:
         if attempts >= max_per_cycle:
             break
         handled += 1
         if cap_bytes is not None and index.total_bytes() >= cap_bytes:
-            kept = index.oldest_ok()
-            if kept and clip.start < kept[0].start:
+            oldest = index.oldest_ok_start()
+            if oldest and clip.start < oldest:
                 continue  # would be pruned right away
         attempts += 1
         try:
@@ -145,6 +156,7 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
             if _systemic(e) or pending is not None:
                 log.warning("stopping this cycle: %s", e)
                 stopped = True
+                lost = isinstance(e, CameraError)
                 handled -= 1
                 break
             pending = (clip, str(e))
@@ -152,7 +164,7 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
         _count_failure(index, pending[0], max_failures, pending[1])
     if downloaded:
         log.info("copied %d new clips", downloaded)
-    return SyncResult(downloaded, error, backlog=len(candidates) - handled)
+    return SyncResult(downloaded, error, backlog=len(candidates) - handled, camera_lost=lost)
 
 
 def _check_serial(client, cfg: Config) -> None:
@@ -164,17 +176,33 @@ def _check_serial(client, cfg: Config) -> None:
 def run_cycle(client_factory: Callable[[str], AbstractContextManager[CameraClient]],
               index: ClipIndex, cfg: Config, state: ServiceState, now: datetime,
               full_scan: bool = False, discover: Callable[[], str | None] | None = None,
-              on_ip_change: Callable[[str], None] | None = None) -> None:
+              on_ip_change: Callable[[str], None] | None = None,
+              verify_ip: Callable[[str], bool] | None = None) -> None:
+    try:
+        _run_cycle(client_factory, index, cfg, state, now, full_scan, discover, on_ip_change,
+                   verify_ip)
+    except Exception as e:  # a bug: show it instead of leaving a stale "online"
+        with state.lock:
+            state.camera_online, state.last_error = False, f"internal error: {e}"
+        raise
+
+
+def _run_cycle(client_factory, index: ClipIndex, cfg: Config, state: ServiceState,
+               now: datetime, full_scan, discover, on_ip_change, verify_ip) -> None:
     data_dir = Path(cfg.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    cap = int(cfg.disk_cap_gb * GB)
+    reconcile_missing(index, data_dir)
+    enforce_cap(index, data_dir, cap)  # before the disk check: a lower cap frees space
     if not disk_ok(data_dir, int(cfg.min_free_gb * GB)):
         with state.lock:
             state.last_error = "disk low"
         log.warning("free disk below %s GB, not syncing", cfg.min_free_gb)
         return
-    cap = int(cfg.disk_cap_gb * GB)
 
     def attempt(ip: str) -> SyncResult:
+        if verify_ip and not verify_ip(ip):
+            raise CameraError(f"device at {ip} is not the camera (MAC mismatch)")
         with client_factory(ip) as client:
             _check_serial(client, cfg)
             with state.lock:  # logged in: show online now, a cycle can take ~15 min
@@ -205,7 +233,7 @@ def run_cycle(client_factory: Callable[[str], AbstractContextManager[CameraClien
             return
     enforce_cap(index, data_dir, cap)
     with state.lock:
-        state.camera_online = True
+        state.camera_online = not result.camera_lost
         state.last_sync = now
         state.last_error = result.error
         state.last_downloaded = result.downloaded
