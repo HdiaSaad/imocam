@@ -177,3 +177,16 @@ def test_run_cycle_success_updates_state(env):
               full_scan=True)
     assert state.camera_online and state.last_error is None and state.last_downloaded == 1
     assert state.last_sync == NOW and state.snapshot()["last_sync"] == NOW.isoformat()
+
+
+def test_run_cycle_marks_online_during_long_sync(env):
+    d, idx, src = env
+    state = ServiceState()
+    seen = []
+
+    class Watching(FakeClient):
+        def download(self, clip, dest, timeout_s=300):
+            seen.append(state.camera_online)
+            super().download(clip, dest, timeout_s)
+    run_cycle(lambda: Watching([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW)
+    assert seen == [True]

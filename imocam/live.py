@@ -41,9 +41,12 @@ class LiveLimiter:
 
 
 def live_command(cfg: Config, quality: str) -> list[str]:
+    # The camera's H.264 sub stream pads SPS/PPS with zero bytes, which the MP4 muxer
+    # miscounts (unplayable output); h264_metadata rewrites those units cleanly.
+    bsf = ["-bsf:v", "h264_metadata"] if quality == "sub" else []
     return [str(cfg.ffmpeg_path), "-v", "error", "-rtsp_transport", "tcp",
             "-i", rtsp_url(cfg, QUALITIES[quality]),
-            "-an", "-c:v", "copy", "-f", "mp4",
+            "-an", "-c:v", "copy", *bsf, "-f", "mp4",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
 
 

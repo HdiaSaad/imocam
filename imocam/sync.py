@@ -132,6 +132,8 @@ def run_cycle(client_factory: Callable[[], AbstractContextManager[CameraClient]]
         return
     try:
         with client_factory() as client:
+            with state.lock:  # logged in: show online now, a cycle can take ~15 min
+                state.camera_online = True
             result = sync_once(client, index, data_dir, cfg.ffmpeg_path, now, cfg.backfill_days,
                                full_scan=full_scan, cap_bytes=int(cfg.disk_cap_gb * GB))
     except CameraError as e:

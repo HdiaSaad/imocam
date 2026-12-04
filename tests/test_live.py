@@ -53,3 +53,10 @@ def test_stream_live_kills_ffmpeg_when_viewer_leaves(monkeypatch):
     assert next(gen) == b"a"
     gen.close()  # browser disconnected
     assert proc.killed
+
+
+def test_sub_stream_cleans_h264_parameter_sets():
+    # This camera pads SPS/PPS with zero bytes; without h264_metadata the MP4 is unplayable.
+    cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
+    assert cmd[cmd.index("-bsf:v") + 1] == "h264_metadata"
+    assert "-bsf:v" not in live_command(Config(camera_ip="192.168.1.12", password="pw"), "main")
