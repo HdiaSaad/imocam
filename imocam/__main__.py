@@ -39,7 +39,7 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
 
     def discover() -> str | None:
         return find_camera(state.camera_ip or cfg.camera_ip, cfg.camera_port,
-                           cfg.camera_serial, read_serial)
+                           cfg.camera_serial, read_serial, mac=cfg.camera_mac)
     last_full = None
     while not stop.is_set():
         now = datetime.now()

@@ -17,6 +17,7 @@ class Config:
     password: str
     username: str = "admin"
     camera_serial: str = ""
+    camera_mac: str = ""
     camera_port: int = 37777
     rtsp_port: int = 554
     data_dir: Path = Path("data")
@@ -31,7 +32,7 @@ class Config:
 
 _CAMERA_KEYS = {"ip": "camera_ip", "username": "username", "password": "password",
                 "port": "camera_port", "rtsp_port": "rtsp_port",
-                "serial": "camera_serial"}
+                "serial": "camera_serial", "mac": "camera_mac"}
 _PATH_FIELDS = ("data_dir", "ffmpeg_path", "sdk_dir")
 
 
@@ -56,6 +57,8 @@ def load_config(path: Path) -> Config:
         if not values.get(required):
             raise ConfigError(f"missing [camera] {required}")
 
+    if "camera_mac" in values:
+        values["camera_mac"] = values["camera_mac"].strip().lower().replace(":", "-")
     cfg = Config(**values)
     base = path.parent
     resolved = {}

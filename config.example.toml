@@ -4,6 +4,7 @@ ip = "192.168.1.12"
 username = "admin"
 password = "CHANGE_ME"   # device password / safety code on the camera label
 serial = "9F0000000000000"  # used to find the camera again if its IP changes
+mac = "02-00-5e-10-20-30"     # only this device gets the password during rediscovery
 port = 37777             # Dahua SDK port
 rtsp_port = 554
 

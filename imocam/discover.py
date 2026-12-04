@@ -1,10 +1,15 @@
-"""Find the camera again when DHCP gives it a new IP: scan the /24 for the Dahua port and
-accept only the host whose serial matches the configured one."""
+"""Find the camera again when DHCP gives it a new IP.
+
+Scan the /24 for the Dahua port, keep only hosts whose MAC address (read from the ARP
+table, no login) matches the camera, and only then log in to confirm the serial. The
+password is never sent to a device that is not already identified by its MAC."""
 from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import socket
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -31,13 +36,40 @@ def scan_port(hosts: list[str], port: int, timeout: float = 0.3, workers: int = 
     return [h for h, ok in zip(hosts, results) if ok]
 
 
+_ARP_LINE = re.compile(r"^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s")
+
+
+def normalize_mac(mac: str) -> str:
+    return mac.strip().lower().replace(":", "-")
+
+
+def parse_arp(output: str) -> dict[str, str]:
+    table = {}
+    for line in output.splitlines():
+        m = _ARP_LINE.match(line)
+        if m:
+            table[m.group(1)] = normalize_mac(m.group(2))
+    return table
+
+
+def arp_table() -> dict[str, str]:
+    r = subprocess.run(["arp", "-a"], capture_output=True, text=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return parse_arp(r.stdout)
+
+
 def find_camera(known_ip: str, port: int, serial: str,
-                read_serial: Callable[[str], str | None]) -> str | None:
-    if not serial:
-        log.warning("camera serial not configured - cannot rediscover the camera safely")
+                read_serial: Callable[[str], str | None], mac: str = "",
+                arp: Callable[[], dict[str, str]] = arp_table) -> str | None:
+    if not serial or not mac:
+        log.warning("camera serial/mac not configured - rediscovery disabled")
         return None
-    candidates = scan_port(subnet_hosts(known_ip), port)
-    log.info("rediscovery: %d hosts with port %d open", len(candidates), port)
+    mac = normalize_mac(mac)
+    open_hosts = scan_port(subnet_hosts(known_ip), port)  # also fills the ARP cache
+    table = arp()
+    candidates = [h for h in open_hosts if table.get(h) == mac]
+    log.info("rediscovery: %d hosts with port %d open, %d with the camera's MAC",
+             len(open_hosts), port, len(candidates))
     for host in candidates:
         if read_serial(host) == serial:
             log.info("camera %s found at %s", serial, host)

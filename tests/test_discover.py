@@ -1,7 +1,8 @@
 import socket
 
 from imocam import discover
-from imocam.discover import find_camera, load_saved_ip, save_ip, scan_port, subnet_hosts
+from imocam.discover import (find_camera, load_saved_ip, normalize_mac, parse_arp, save_ip,
+                             scan_port, subnet_hosts)
 
 
 def test_subnet_hosts():
@@ -22,16 +23,51 @@ def test_scan_port_finds_listener():
     assert scan_port(["127.0.0.1"], port) == []
 
 
-def test_find_camera_matches_serial(monkeypatch):
+MAC = "02-00-5e-10-20-30"
+ARP_OUTPUT = """
+Interface: 192.168.1.9 --- 0x7
+  Internet Address      Physical Address      Type
+  192.168.1.1           28-77-77-9a-64-de     dynamic
+  192.168.1.5           98-4e-8a-03-a5-56     dynamic
+  192.168.1.20          02-00-5E-10-20-30     dynamic
+  192.168.1.255         ff-ff-ff-ff-ff-ff     static
+"""
+
+
+def test_parse_arp():
+    t = parse_arp(ARP_OUTPUT)
+    assert t["192.168.1.20"] == MAC and t["192.168.1.1"] == "28-77-77-9a-64-de"
+
+
+def test_normalize_mac():
+    assert normalize_mac("02:00:5E:10:20:30") == MAC == normalize_mac("02-00-5e-10-20-30")
+
+
+def test_find_camera_logs_in_only_to_matching_mac(monkeypatch):
     monkeypatch.setattr(discover, "scan_port", lambda hosts, port, **k: ["192.168.1.5", "192.168.1.20"])
-    serials = {"192.168.1.5": "OTHER", "192.168.1.20": "9F0000000000000"}
-    assert find_camera("192.168.1.12", 37777, "9F0000000000000", serials.get) == "192.168.1.20"
+    logged_in = []
+
+    def read_serial(h):
+        logged_in.append(h)
+        return "9F0000000000000"
+    arp = lambda: {"192.168.1.5": "98-4e-8a-03-a5-56", "192.168.1.20": MAC}
+    assert find_camera("192.168.1.12", 37777, "9F0000000000000", read_serial,
+                       mac=MAC, arp=arp) == "192.168.1.20"
+    assert logged_in == ["192.168.1.20"]  # the password never went to .5
 
 
-def test_find_camera_no_serial_returns_none(monkeypatch):
+def test_find_camera_rejects_serial_mismatch(monkeypatch):
+    monkeypatch.setattr(discover, "scan_port", lambda hosts, port, **k: ["192.168.1.20"])
+    assert find_camera("192.168.1.12", 37777, "GOOD", lambda h: "OTHER", mac=MAC,
+                       arp=lambda: {"192.168.1.20": MAC}) is None
+
+
+def test_find_camera_needs_serial_and_mac(monkeypatch):
     called = []
     monkeypatch.setattr(discover, "scan_port", lambda *a, **k: called.append(1) or ["192.168.1.5"])
-    assert find_camera("192.168.1.12", 37777, "", lambda h: "X") is None and called == []
+    assert find_camera("192.168.1.12", 37777, "", lambda h: "X", mac=MAC) is None
+    assert find_camera("192.168.1.12", 37777, "SN", lambda h: "SN", mac="") is None
+    assert called == []
 
 
 def test_saved_ip_roundtrip(tmp_path):

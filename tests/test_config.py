@@ -15,9 +15,10 @@ def test_load_minimal(tmp_path):
 def test_load_imocam_section_overrides(tmp_path):
     p = tmp_path / "config.toml"
     p.write_text('[camera]\nip = "1.2.3.4"\npassword = "pw"\nport = 1\nserial = "SN1"\n'
-                 '[imocam]\npoll_seconds = 30\nsdk_dir = "x/sdk"\n')
+                 'mac = "02:00:5E:10:20:30"\n[imocam]\npoll_seconds = 30\nsdk_dir = "x/sdk"\n')
     cfg = load_config(p)
     assert cfg.camera_port == 1 and cfg.poll_seconds == 30 and cfg.camera_serial == "SN1"
+    assert cfg.camera_mac == "02-00-5e-10-20-30"
     assert cfg.sdk_dir == tmp_path / "x" / "sdk"
 
 
