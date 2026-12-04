@@ -1,0 +1,121 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+let go2rtc = null;
+let liveSrc = "imocam_sub";
+let liveOn = true;
+let current = null; // clip shown in the player
+
+const pad = (n) => String(n).padStart(2, "0");
+const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hhmmss = (iso) => iso.slice(11, 19);
+const dur = (s) => `${Math.floor(s / 60)}:${pad(s % 60)}`;
+const mb = (b) => (b / 1048576).toFixed(0) + " Mo";
+const gb = (b) => (b / 1073741824).toFixed(1);
+
+function ago(iso) {
+  if (!iso) return "jamais";
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  return m < 1 ? "à l'instant" : `il y a ${m} min`;
+}
+
+async function refreshStatus() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    if (!go2rtc) { go2rtc = s.go2rtc; showLive(); }
+    $("cam").innerHTML = `<i class="dot ${s.camera_online ? "ok" : "bad"}"></i>caméra ${s.camera_online ? "en ligne" : "hors ligne"}`;
+    $("sync").textContent = `synchro ${ago(s.last_sync)}`;
+    $("disk").textContent = `${s.clip_count} clips · ${gb(s.disk_used)} / ${gb(s.disk_cap)} Go`;
+    $("err").hidden = !s.last_error;
+    $("err").textContent = s.last_error || "";
+  } catch {
+    $("cam").innerHTML = `<i class="dot bad"></i>imocam injoignable`;
+  }
+}
+
+function showLive() {
+  const frame = $("live");
+  $("live-off").hidden = liveOn;
+  if (!liveOn || !go2rtc) { frame.src = "about:blank"; return; }
+  const mode = liveSrc === "imocam_main" ? "mse" : "webrtc,mse";
+  frame.src = `${go2rtc}/stream.html?src=${liveSrc}&mode=${mode}`;
+}
+
+document.querySelectorAll(".live-controls [data-src]").forEach((b) =>
+  b.addEventListener("click", () => {
+    liveSrc = b.dataset.src; liveOn = true;
+    document.querySelectorAll(".live-controls [data-src]").forEach((x) => x.classList.toggle("on", x === b));
+    showLive();
+  }));
+$("stop").addEventListener("click", () => {
+  liveOn = false;
+  document.querySelectorAll(".live-controls [data-src]").forEach((x) => x.classList.remove("on"));
+  showLive();
+});
+
+async function loadDay() {
+  const day = $("day").value;
+  const clips = await (await fetch(`/api/clips?date=${day}`)).json();
+  const grid = $("grid");
+  grid.replaceChildren(...clips.map((c) => {
+    const card = document.createElement("button");
+    card.className = "card";
+    card.innerHTML = `<img loading="lazy" alt=""><div><span>${hhmmss(c.start)}</span><small>${dur(c.duration_s)}</small></div>`;
+    card.querySelector("img").src = c.jpg;
+    card.addEventListener("click", () => openClip(c));
+    return card;
+  }));
+  $("empty").hidden = clips.length > 0;
+  const total = clips.reduce((a, c) => a + c.size_bytes, 0);
+  $("day-info").textContent = clips.length ? `${clips.length} clips · ${mb(total)}` : "";
+}
+
+function shiftDay(n) {
+  const d = new Date($("day").value + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  $("day").value = isoDay(d);
+  loadDay();
+}
+$("prev").addEventListener("click", () => shiftDay(-1));
+$("next").addEventListener("click", () => shiftDay(1));
+$("day").addEventListener("change", loadDay);
+
+function openClip(c) {
+  current = c;
+  $("player-title").textContent = `${c.start.slice(0, 10)} · ${hhmmss(c.start)} – ${hhmmss(c.end)}`;
+  $("hevc").hidden = true;
+  $("dl").href = $("dl2").href = c.mp4;
+  $("del").classList.remove("armed");
+  $("del").textContent = "Supprimer";
+  $("video").src = c.mp4;
+  $("player").showModal();
+}
+$("video").addEventListener("error", () => { if (current) $("hevc").hidden = false; });
+function closePlayer() {
+  $("video").pause();
+  $("video").removeAttribute("src");
+  $("video").load();
+  current = null;
+  $("player").close();
+}
+$("close").addEventListener("click", closePlayer);
+$("player").addEventListener("cancel", (e) => { e.preventDefault(); closePlayer(); });
+
+$("del").addEventListener("click", async () => {
+  const b = $("del");
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed");
+    b.textContent = "Confirmer la suppression";
+    return;
+  }
+  const id = current.id;
+  closePlayer();
+  await fetch(`/api/clips/${id}`, { method: "DELETE" });
+  loadDay();
+  refreshStatus();
+});
+
+$("day").value = isoDay(new Date());
+refreshStatus();
+loadDay();
+setInterval(refreshStatus, 15000);
+setInterval(() => { if (!current && $("day").value === isoDay(new Date())) loadDay(); }, 60000);

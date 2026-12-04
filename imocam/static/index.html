@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>imocam</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>imocam</h1>
+  <div id="status" class="status">
+    <span id="cam"><i class="dot"></i>caméra</span>
+    <span id="sync">synchro —</span>
+    <span id="disk">disque —</span>
+    <span id="err" class="err" hidden></span>
+  </div>
+</header>
+
+<main>
+  <section class="live">
+    <div class="live-frame">
+      <iframe id="live" title="Direct" allow="autoplay"></iframe>
+      <div id="live-off" class="live-off">Direct arrêté</div>
+    </div>
+    <div class="live-controls">
+      <button data-src="imocam_sub" class="on">Léger</button>
+      <button data-src="imocam_main">HD</button>
+      <button id="stop">Arrêter le direct</button>
+    </div>
+  </section>
+
+  <section class="clips">
+    <div class="day-bar">
+      <button id="prev" aria-label="Jour précédent">◀</button>
+      <input id="day" type="date">
+      <button id="next" aria-label="Jour suivant">▶</button>
+      <span id="day-info"></span>
+    </div>
+    <div id="grid" class="grid"></div>
+    <p id="empty" class="empty" hidden>Aucun clip ce jour-là.</p>
+  </section>
+</main>
+
+<dialog id="player">
+  <div class="player-head">
+    <span id="player-title"></span>
+    <button id="close" aria-label="Fermer">✕</button>
+  </div>
+  <video id="video" controls autoplay playsinline></video>
+  <p id="hevc" class="hevc" hidden>Ce navigateur ne lit pas la HEVC.
+    <a id="dl" download>Télécharger le clip</a> pour l'ouvrir dans ton lecteur vidéo.</p>
+  <div class="player-foot">
+    <a id="dl2" download>Télécharger</a>
+    <button id="del" class="danger">Supprimer</button>
+  </div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
