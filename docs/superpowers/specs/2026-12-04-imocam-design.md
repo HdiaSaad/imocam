@@ -91,7 +91,7 @@ Volume: ~70 clips/day ≈ 120 MB/day ≈ 3.5 GB/month.
                                • every 1–2 min: login, QueryRecordFile, download new clips
                                • .dav → .mp4 (ffmpeg -c copy) + thumbnail, index in SQLite
                                • enforces disk cap
-                               • serves web UI + JSON API on 127.0.0.1
+                               • serves web UI, JSON API and live MP4 on 127.0.0.1
 ```
 
 Items tagged **[my call]** were decided by the designer, not the owner; owner may override.
@@ -128,13 +128,17 @@ Items tagged **[my call]** were decided by the designer, not the owner; owner ma
   over cap. Stop syncing (show error) if free disk < 2 GB.
 - Deleting a clip in the UI deletes the local copy and marks it so it is not re-downloaded.
 
-### 7.5 Live view  **[my call]**
+### 7.5 Live view  **[my call, revised during build]**
 
-- go2rtc as a small child process, started **only while the web page is open** is
-  preferred if simple; otherwise always-on is acceptable (it pulls no video until a viewer
-  connects). Bound to `127.0.0.1`.
-- Default to the **sub stream (H.264)** for live — plays everywhere, lightest decode.
-  Button for main stream (H.265; Edge/Chrome on Windows with hardware HEVC support).
+- imocam serves the live view itself at `/live/sub.mp4` and `/live/main.mp4`: one ffmpeg
+  per viewer copies the RTSP stream (`-c:v copy`, no audio) into fragmented MP4 that the
+  browser plays in a `<video>` element. ffmpeg is killed when the viewer leaves.
+- Max 2 simultaneous viewers (camera stream limit).
+- Default to the **sub stream (H.264)**; "HD" button for main (H.265, needs HEVC support).
+- *Why not go2rtc (original plan):* its local API was reachable by any web page via DNS
+  rebinding — a malicious site could have watched the camera live. Serving the stream
+  through imocam keeps everything behind its Host/Origin check, removes a process and a
+  binary. Cost: ~1–3 s latency instead of near-instant WebRTC.
 
 ### 7.6 Web UI  **[my call on layout]**
 

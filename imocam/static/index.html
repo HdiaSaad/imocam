@@ -20,12 +20,13 @@
 <main>
   <section class="live">
     <div class="live-frame">
-      <iframe id="live" title="Direct" allow="autoplay"></iframe>
+      <video id="live" autoplay muted playsinline></video>
       <div id="live-off" class="live-off">Direct arrêté</div>
+      <div id="live-msg" class="live-off" hidden></div>
     </div>
     <div class="live-controls">
-      <button data-src="imocam_sub" class="on">Léger</button>
-      <button data-src="imocam_main">HD</button>
+      <button data-src="sub" class="on">Léger</button>
+      <button data-src="main">HD</button>
       <button id="stop">Arrêter le direct</button>
     </div>
   </section>

@@ -40,7 +40,7 @@ def test_status_json(ctx):
     state.camera_online = True
     j = app.get("/api/status").json
     assert j["camera_online"] is True and j["clip_count"] == 1 and j["disk_used"] == 103
-    assert j["disk_cap"] == 10 * 1024 ** 3 and j["go2rtc"] == "http://127.0.0.1:1984"
+    assert j["disk_cap"] == 10 * 1024 ** 3 and "go2rtc" not in j
 
 
 def test_clips_for_day(ctx):
@@ -101,3 +101,38 @@ def test_delete_rejects_foreign_origin(ctx):
     app.delete(f"/api/clips/{cid}", headers={"Origin": "https://evil.example"}, status=403)
     assert idx.get(cid).status == "ok"
     app.delete(f"/api/clips/{cid}", headers={"Origin": "http://127.0.0.1:8765"}, status=204)
+
+
+def test_live_route_streams_mp4(ctx, monkeypatch):
+    *_, app = ctx
+    seen = []
+
+    def fake_stream(cfg, quality, limiter):
+        seen.append(quality)
+        yield b"chunk1"
+        yield b"chunk2"
+    monkeypatch.setattr("imocam.web.stream_live", fake_stream)
+    r = app.get("/live/main.mp4")
+    assert r.content_type == "video/mp4" and r.body == b"chunk1chunk2" and seen == ["main"]
+    assert "no-store" in r.headers["Cache-Control"]
+
+
+def test_live_bad_quality_404(ctx):
+    *_, app = ctx
+    app.get("/live/other.mp4", status=404)
+
+
+def test_live_busy_503(ctx, monkeypatch):
+    from imocam.live import LiveBusy
+    *_, app = ctx
+
+    def busy(cfg, quality, limiter):
+        raise LiveBusy("too many")
+        yield b""
+    monkeypatch.setattr("imocam.web.stream_live", busy)
+    app.get("/live/sub.mp4", status=503)
+
+
+def test_live_rejects_foreign_host(ctx):
+    *_, app = ctx
+    app.get("/live/sub.mp4", headers={"Host": "evil.example:8765"}, status=403)

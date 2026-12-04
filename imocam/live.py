@@ -1,107 +1,67 @@
-"""Run go2rtc as a supervised child process that relays the camera to the browser."""
+"""Live view: ffmpeg copies the camera's RTSP stream (no re-encode) into fragmented MP4
+that the browser plays directly, served through imocam's own web server.
+
+No separate relay process or API is exposed: the stream is only reachable through the
+web app, which rejects foreign Host/Origin headers.
+"""
 from __future__ import annotations
 
 import logging
 import subprocess
 import threading
-from pathlib import Path
+from contextlib import contextmanager
+from typing import Iterator
 
 from .config import Config, rtsp_url
 
 log = logging.getLogger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-WEBRTC_PORT = 8555
-# Only what go2rtc's stream.html player needs: blocks the stream-management API
-# (e.g. PUT /api/streams with exec: sources) from malicious pages / DNS rebinding.
-ALLOWED_PATHS = ("/stream.html", "/video-stream.js", "/video-rtc.js", "/api/ws")
+QUALITIES = {"sub": 1, "main": 0}
+CHUNK = 64 * 1024
 
 
-def go2rtc_config(cfg: Config) -> str:
-    return (
-        "api:\n"
-        f'  listen: "127.0.0.1:{cfg.go2rtc_port}"\n'
-        "  allow_paths:\n"
-        + "".join(f'    - "{p}"\n' for p in ALLOWED_PATHS)
-        + "rtsp:\n"
-        '  listen: ""\n'
-        "webrtc:\n"
-        f'  listen: "127.0.0.1:{WEBRTC_PORT}"\n'
-        f'  candidates: ["127.0.0.1:{WEBRTC_PORT}"]\n'
-        "streams:\n"
-        f'  imocam_sub: "{rtsp_url(cfg, 1)}"\n'
-        f'  imocam_main: "{rtsp_url(cfg, 0)}"\n'
-    )
+class LiveBusy(Exception):
+    pass
 
 
-class Go2rtcSupervisor:
-    RESTART_DELAY = 5.0
+class LiveLimiter:
+    """Caps simultaneous live viewers (the camera limits concurrent streams)."""
 
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-        self.run_dir = Path(cfg.data_dir) / "run"
-        self._proc: subprocess.Popen | None = None
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
+    def __init__(self, max_viewers: int = 2):
+        self._sem = threading.BoundedSemaphore(max_viewers)
 
-    @property
-    def running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+    @contextmanager
+    def slot(self):
+        if not self._sem.acquire(blocking=False):
+            raise LiveBusy("too many live viewers")
+        try:
+            yield
+        finally:
+            self._sem.release()
 
-    def _write_config(self) -> Path:
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        path = self.run_dir / "go2rtc.yaml"
-        path.write_text(go2rtc_config(self.cfg), encoding="utf-8")
-        return path
 
-    def _launch(self) -> None:
-        conf = self._write_config()
-        logf = open(self.run_dir / "go2rtc.log", "ab")
-        with self._lock:
-            self._proc = subprocess.Popen([str(self.cfg.go2rtc_path), "-config", str(conf)],
-                                          stdout=logf, stderr=subprocess.STDOUT,
-                                          creationflags=_NO_WINDOW)
-        logf.close()
-        log.info("go2rtc started (pid %s)", self._proc.pid)
+def live_command(cfg: Config, quality: str) -> list[str]:
+    return [str(cfg.ffmpeg_path), "-v", "error", "-rtsp_transport", "tcp",
+            "-i", rtsp_url(cfg, QUALITIES[quality]),
+            "-an", "-c:v", "copy", "-f", "mp4",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            proc = self._proc
-            if proc is not None and proc.poll() is None:
-                self._stop.wait(1.0)
-                continue
-            if proc is not None:
-                log.warning("go2rtc exited (%s), restarting in %.0fs", proc.returncode,
-                            self.RESTART_DELAY)
-                if self._stop.wait(self.RESTART_DELAY):
+
+def stream_live(cfg: Config, quality: str, limiter: LiveLimiter) -> Iterator[bytes]:
+    """Yields MP4 bytes until the viewer disconnects (generator closed) or the camera
+    stream ends; ffmpeg is always killed afterwards."""
+    with limiter.slot():
+        proc = subprocess.Popen(live_command(cfg, quality), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        log.info("live view started (%s)", quality)
+        try:
+            while True:
+                data = proc.stdout.read(CHUNK)
+                if not data:
                     break
-            try:
-                self._launch()
-            except OSError as e:
-                log.error("cannot start go2rtc: %s", e)
-                self._stop.wait(self.RESTART_DELAY)
-
-    def start(self) -> None:
-        if not Path(self.cfg.go2rtc_path).exists():
-            log.warning("%s not found - live view disabled (run scripts/setup_go2rtc.ps1)",
-                        self.cfg.go2rtc_path)
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="go2rtc", daemon=True)
-        self._thread.start()
-
-    def _kill(self) -> None:
-        with self._lock:
-            proc, self._proc = self._proc, None
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
+                yield data
+        finally:
+            if proc.poll() is None:
                 proc.kill()
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(10)
-        self._kill()
+            proc.wait(5)
+            log.info("live view stopped (%s)", quality)

@@ -24,15 +24,13 @@ class Config:
     poll_seconds: int = 90
     backfill_days: int = 60
     web_port: int = 8765
-    go2rtc_port: int = 1984
     ffmpeg_path: Path = Path(r"C:\ffmpeg-2026-04-16\bin\ffmpeg.exe")
-    go2rtc_path: Path = Path("bin/go2rtc.exe")
     sdk_dir: Path = Path("sdk")
 
 
 _CAMERA_KEYS = {"ip": "camera_ip", "username": "username", "password": "password",
                 "port": "camera_port", "rtsp_port": "rtsp_port"}
-_PATH_FIELDS = ("data_dir", "ffmpeg_path", "go2rtc_path", "sdk_dir")
+_PATH_FIELDS = ("data_dir", "ffmpeg_path", "sdk_dir")
 
 
 def load_config(path: Path) -> Config:

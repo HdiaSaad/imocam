@@ -16,7 +16,7 @@ h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
 main { max-width: 1200px; margin: 0 auto; padding: 20px; display: grid; gap: 24px; }
 .live-frame { position: relative; aspect-ratio: 16 / 9; max-height: 60vh; background: #000;
               border-radius: 8px; overflow: hidden; margin: 0 auto; width: 100%; }
-.live-frame iframe { width: 100%; height: 100%; border: 0; }
+.live-frame video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .live-off { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .live-controls, .day-bar, .player-foot, .player-head { display: flex; gap: 8px; align-items: center; }
 .live-controls { margin-top: 10px; }

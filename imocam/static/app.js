@@ -1,7 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-let go2rtc = null;
-let liveSrc = "imocam_sub";
+let liveSrc = "sub";
 let liveOn = true;
 let current = null; // clip shown in the player
 
@@ -21,7 +20,6 @@ function ago(iso) {
 async function refreshStatus() {
   try {
     const s = await (await fetch("/api/status")).json();
-    if (!go2rtc) { go2rtc = s.go2rtc; showLive(); }
     $("cam").innerHTML = `<i class="dot ${s.camera_online ? "ok" : "bad"}"></i>caméra ${s.camera_online ? "en ligne" : "hors ligne"}`;
     $("sync").textContent = `synchro ${ago(s.last_sync)}`;
     $("disk").textContent = `${s.clip_count} clips · ${gb(s.disk_used)} / ${gb(s.disk_cap)} Go`;
@@ -33,12 +31,31 @@ async function refreshStatus() {
 }
 
 function showLive() {
-  const frame = $("live");
+  const v = $("live");
   $("live-off").hidden = liveOn;
-  if (!liveOn || !go2rtc) { frame.src = "about:blank"; return; }
-  const mode = liveSrc === "imocam_main" ? "mse" : "webrtc,mse";
-  frame.src = `${go2rtc}/stream.html?src=${liveSrc}&mode=${mode}`;
+  $("live-msg").hidden = true;
+  v.pause();
+  v.removeAttribute("src");
+  v.load(); // closes the previous stream, so the server stops its ffmpeg
+  if (!liveOn) return;
+  v.src = `/live/${liveSrc}.mp4?t=${Date.now()}`;
+  v.play().catch(() => {});
 }
+$("live").addEventListener("error", () => {
+  if (!liveOn || !$("live").getAttribute("src")) return;
+  $("live-msg").textContent = liveSrc === "main"
+    ? "HD indisponible (navigateur sans HEVC ou caméra occupée) — essaie Léger."
+    : "Direct indisponible (caméra injoignable ou occupée).";
+  $("live-msg").hidden = false;
+});
+// Jump to the live edge if the browser falls behind.
+setInterval(() => {
+  const v = $("live");
+  if (liveOn && v.buffered.length) {
+    const edge = v.buffered.end(v.buffered.length - 1);
+    if (edge - v.currentTime > 4) v.currentTime = edge - 0.5;
+  }
+}, 2000);
 
 document.querySelectorAll(".live-controls [data-src]").forEach((b) =>
   b.addEventListener("click", () => {
@@ -116,6 +133,7 @@ $("del").addEventListener("click", async () => {
 
 $("day").value = isoDay(new Date());
 refreshStatus();
+showLive();
 loadDay();
 setInterval(refreshStatus, 15000);
 setInterval(() => { if (!current && $("day").value === isoDay(new Date())) loadDay(); }, 60000);

@@ -1,35 +1,55 @@
-import re
-
+from imocam import live
 from imocam.config import Config
-from imocam.live import Go2rtcSupervisor, go2rtc_config
+from imocam.live import LiveBusy, LiveLimiter, live_command
 
 
-def test_config_binds_localhost_only():
-    text = go2rtc_config(Config(camera_ip="192.168.1.12", password="pw"))
-    listens = re.findall(r'listen:\s*"([^"]*)"', text)
-    assert len(listens) == 3
-    assert all(v == "" or v.startswith("127.0.0.1:") for v in listens)
+def test_live_command_copies_without_reencode():
+    cmd = live_command(Config(camera_ip="192.168.1.12", password="a@b"), "sub")
+    joined = " ".join(cmd)
+    assert "rtsp://admin:a%40b@192.168.1.12:554/cam/realmonitor?channel=1&subtype=1" in cmd
+    assert cmd[cmd.index("-c:v") + 1] == "copy" and "-an" in cmd
+    assert "frag_keyframe" in joined and cmd[-1] == "pipe:1"
 
 
-def test_config_uses_encoded_rtsp_urls():
-    text = go2rtc_config(Config(camera_ip="192.168.1.12", password="a@b"))
-    assert "a%40b" in text and "a@b@" not in text
-    assert "subtype=0" in text and "subtype=1" in text
-    assert "imocam_sub:" in text and "imocam_main:" in text
+def test_live_command_main_uses_subtype_0():
+    cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "main")
+    assert any(a.endswith("subtype=0") for a in cmd)
 
 
-def test_supervisor_missing_binary_does_not_start(tmp_path):
-    cfg = Config(camera_ip="1.2.3.4", password="pw", data_dir=tmp_path,
-                 go2rtc_path=tmp_path / "nope.exe")
-    sup = Go2rtcSupervisor(cfg)
-    sup.start()
-    assert not sup.running
-    sup.stop()
+def test_limiter_refuses_beyond_max():
+    lim = LiveLimiter(max_viewers=1)
+    with lim.slot():
+        try:
+            with lim.slot():
+                raise AssertionError("second viewer should be refused")
+        except LiveBusy:
+            pass
+    with lim.slot():  # released after the first viewer left
+        pass
 
 
-def test_config_restricts_api_paths():
-    text = go2rtc_config(Config(camera_ip="192.168.1.12", password="pw"))
-    assert "allow_paths:" in text
-    allowed = re.findall(r'^\s+- "([^"]+)"', text, flags=re.M)
-    assert "/api/ws" in allowed and "/stream.html" in allowed
-    assert "/api/streams" not in allowed and "/api/config" not in allowed
+def test_stream_live_kills_ffmpeg_when_viewer_leaves(monkeypatch):
+    class FakeProc:
+        def __init__(self):
+            self.stdout = self
+            self.killed = False
+            self.chunks = [b"a", b"b", b"c"]
+
+        def read(self, n):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def poll(self):
+            return None if not self.killed else 0
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    proc = FakeProc()
+    monkeypatch.setattr(live.subprocess, "Popen", lambda *a, **k: proc)
+    gen = live.stream_live(Config(camera_ip="x", password="p"), "sub", LiveLimiter())
+    assert next(gen) == b"a"
+    gen.close()  # browser disconnected
+    assert proc.killed
