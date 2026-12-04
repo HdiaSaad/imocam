@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import waitress
@@ -18,15 +18,25 @@ from .sync import run_cycle
 from .web import make_app
 
 log = logging.getLogger("imocam")
+FULL_SCAN_EVERY = timedelta(hours=1)
+
+
+def needs_full_scan(last_full: datetime | None, now: datetime) -> bool:
+    return last_full is None or now - last_full >= FULL_SCAN_EVERY
 
 
 def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event) -> None:
     def factory():
         return DahuaClient(cfg.sdk_dir, cfg.camera_ip, cfg.camera_port, cfg.username,
                            cfg.password)
+    last_full = None
     while not stop.is_set():
+        now = datetime.now()
+        full = needs_full_scan(last_full, now)
         try:
-            run_cycle(factory, index, cfg, state, datetime.now())
+            run_cycle(factory, index, cfg, state, now, full_scan=full)
+            if full and state.camera_online:
+                last_full = now
         except Exception:  # keep the loop alive whatever happens
             log.exception("sync cycle crashed")
         stop.wait(cfg.poll_seconds)

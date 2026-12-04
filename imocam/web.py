@@ -45,6 +45,9 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState) -> bottle.Bottl
         host = bottle.request.get_header("Host", "").rsplit(":", 1)[0]
         if host not in allowed_hosts:
             bottle.abort(403, "forbidden host")
+        # Refuse embedding by other sites (<video src=...> on a foreign page).
+        if bottle.request.get_header("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+            bottle.abort(403, "cross-site request")
         origin = bottle.request.get_header("Origin")
         if bottle.request.method != "GET" and origin is not None:
             o_host = origin.split("://", 1)[-1].rsplit(":", 1)[0]

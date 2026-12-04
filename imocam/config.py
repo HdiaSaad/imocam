@@ -22,7 +22,7 @@ class Config:
     disk_cap_gb: float = 10
     min_free_gb: float = 2
     poll_seconds: int = 90
-    backfill_days: int = 60
+    backfill_days: int = 30
     web_port: int = 8765
     ffmpeg_path: Path = Path(r"C:\ffmpeg-2026-04-16\bin\ffmpeg.exe")
     sdk_dir: Path = Path("sdk")

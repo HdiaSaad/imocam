@@ -73,40 +73,61 @@ def test_select_new_keeps_older_clips_even_if_recent_clock(tmp_path):
     assert select_new([b, a], idx, NOW) == [a]
 
 
-def test_sync_downloads_in_order(env):
+def test_sync_downloads_newest_first(env):
     d, idx, src = env
     clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
-    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 60)
+    fake = FakeClient(clips, src)
+    order = []
+    real = fake.download
+    fake.download = lambda c, dest, timeout_s=300: (order.append(c.start), real(c, dest))
+    r = sync_once(fake, idx, d, FFMPEG, NOW, 30)
     assert r.downloaded == 3 and r.error is None and idx.count_ok() == 3
+    assert order == sorted(order, reverse=True)
     for c in idx.oldest_ok():
         assert (d / c.mp4_rel).exists() and (d / c.jpg_rel).exists()
     assert list((d / "tmp").iterdir()) == []
 
 
-def test_backfill_across_days(env):
+def test_quick_scan_covers_today_and_yesterday(env):
     d, idx, src = env
-    clips = [rc(NOW - timedelta(days=n)) for n in (5, 3, 1)]
+    old, recent = rc(NOW - timedelta(days=5)), rc(NOW - timedelta(hours=20))
+    fake = FakeClient([old, recent], src)
+    assert sync_once(fake, idx, d, FFMPEG, NOW, 30).downloaded == 1
+    assert fake.windows[0][0] == datetime(2026, 12, 3)
+    assert idx.known(recent.sd_path) and not idx.known(old.sd_path)
+
+
+def test_full_scan_backfills_across_days(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(days=n)) for n in (25, 3, 1)]
     fake = FakeClient(clips, src)
-    assert sync_once(fake, idx, d, FFMPEG, NOW, 60).downloaded == 3
-    assert len(fake.windows) >= 3
+    assert sync_once(fake, idx, d, FFMPEG, NOW, 30, full_scan=True).downloaded == 3
+    assert fake.windows[0][0] == NOW - timedelta(days=30)
 
 
-def test_second_run_uses_newest_start(env):
+def test_max_per_cycle_takes_newest(env):
     d, idx, src = env
-    c = rc(NOW - timedelta(hours=1))
-    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60)
-    fake = FakeClient([c], src)
-    sync_once(fake, idx, d, FFMPEG, NOW, 60)
-    assert fake.windows[0][0] == c.start - timedelta(minutes=10)
+    clips = [rc(NOW - timedelta(hours=h)) for h in (4, 3, 2, 1)]
+    assert sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 30, max_per_cycle=2).downloaded == 2
+    assert {c.sd_path for c in idx.oldest_ok()} == {clips[2].sd_path, clips[3].sd_path}
 
 
-def test_failed_download_cleans_up_and_retries(env):
+def test_at_cap_skips_clips_older_than_oldest_kept(env):
+    d, idx, src = env
+    newer = rc(NOW - timedelta(hours=1))
+    sync_once(FakeClient([newer], src), idx, d, FFMPEG, NOW, 30)
+    older = rc(NOW - timedelta(hours=5))
+    r = sync_once(FakeClient([older, newer], src), idx, d, FFMPEG, NOW, 30, cap_bytes=1)
+    assert r.downloaded == 0 and not idx.known(older.sd_path)
+
+
+def test_failed_download_cleans_up_and_continues(env):
     d, idx, src = env
     clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
-    r = sync_once(FakeClient(clips, src, fail={clips[1].sd_path}), idx, d, FFMPEG, NOW, 60)
-    assert r.error and r.downloaded == 1 and idx.count_ok() == 1
+    r = sync_once(FakeClient(clips, src, fail={clips[1].sd_path}), idx, d, FFMPEG, NOW, 30)
+    assert r.error and r.downloaded == 2 and idx.count_ok() == 2
     assert list((d / "tmp").iterdir()) == []
-    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 60)
+    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 30)
     assert r.error is None and idx.count_ok() == 3
 
 
@@ -114,17 +135,18 @@ def test_gives_up_after_three_failures(env):
     d, idx, src = env
     clips = [rc(NOW - timedelta(hours=2)), rc(NOW - timedelta(hours=1))]
     for _ in range(3):
-        sync_once(FakeClient(clips, src, fail={clips[0].sd_path}), idx, d, FFMPEG, NOW, 60)
+        sync_once(FakeClient(clips, src, fail={clips[0].sd_path}), idx, d, FFMPEG, NOW, 30)
     assert idx.known(clips[0].sd_path) and idx.count_ok() == 1
-    assert idx.oldest_ok()[0].sd_path == clips[1].sd_path
+    fake = FakeClient(clips, src, fail={clips[0].sd_path})
+    assert sync_once(fake, idx, d, FFMPEG, NOW, 30).error is None
 
 
 def test_pruned_not_redownloaded(env):
     d, idx, src = env
     c = rc(NOW - timedelta(hours=1))
-    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60)
+    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 30)
     idx.mark(idx.oldest_ok()[0].id, "pruned")
-    assert sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60).downloaded == 0
+    assert sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 30).downloaded == 0
 
 
 def cfg_for(d):
@@ -151,6 +173,7 @@ def test_run_cycle_disk_low(tmp_path, monkeypatch):
 def test_run_cycle_success_updates_state(env):
     d, idx, src = env
     state = ServiceState()
-    run_cycle(lambda: FakeClient([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW)
+    run_cycle(lambda: FakeClient([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW,
+              full_scan=True)
     assert state.camera_online and state.last_error is None and state.last_downloaded == 1
     assert state.last_sync == NOW and state.snapshot()["last_sync"] == NOW.isoformat()

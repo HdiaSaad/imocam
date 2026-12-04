@@ -8,7 +8,7 @@ def test_load_minimal(tmp_path):
     p.write_text('[camera]\nip = "192.168.1.12"\npassword = "pw"\n')
     cfg = load_config(p)
     assert cfg.camera_ip == "192.168.1.12" and cfg.username == "admin"
-    assert cfg.poll_seconds == 90 and cfg.disk_cap_gb == 10 and cfg.backfill_days == 60
+    assert cfg.poll_seconds == 90 and cfg.disk_cap_gb == 10 and cfg.backfill_days == 30
     assert cfg.data_dir == tmp_path / "data"
 
 

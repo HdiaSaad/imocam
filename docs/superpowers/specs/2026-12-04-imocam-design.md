@@ -107,17 +107,18 @@ Items tagged **[my call]** were decided by the designer, not the owner; owner ma
 - Only read calls: login, QueryRecordFile (or FindFile/FindNextFile), DownloadByRecordFile,
   GetDownloadPos, Logout.
 
-### 7.3 Sync logic  **[my call]**
+### 7.3 Sync logic  **[my call, revised during build]**
 
-- Poll interval default 90 s. Query a window from (newest synced clip start − small
-  overlap) to now; on first run / after long downtime, query back day by day until the
-  card has nothing older (the card holds a limited number of days).
-- Identity of a clip = SD file path (`/mnt/sd/...dav`) — stable and unique. Skip known ones.
-- Skip the clip still being written (end time very recent / file growing): only copy
-  clips whose end time is ≥ 30 s in the past.
-- Download to temp `.dav`, remux to `.mp4` (`-c copy -movflags +faststart`), extract
-  thumbnail at ~3 s, write index row, delete `.dav`. Failure → retry next poll.
-- Copy all record types the camera lists (currently all `[M]` motion); store the type.
+- Measured: the camera sends SD clips at **real-time speed** (60 s clip = 60 s download,
+  ~68 KB/s); the SDK's real-time-mode switch doesn't change it. The card held 26 days /
+  1,424 clips on 2026-12-04 (~20 h to copy everything).
+- So each cycle (every 90 s) downloads **newest first, at most 20 clips**. Quick scan =
+  today + yesterday each cycle; full scan = `backfill_days` (default 30) at start and
+  hourly. Old clips are caught up gradually while the PC is on.
+- Identity = SD path. Last listed clip held back if it ended < 30 s ago (being written).
+- Download to temp `.dav`, remux to `.mp4`, thumbnail, index, delete temp. A failed clip
+  is retried on later cycles and marked `failed` after 3 attempts; it never blocks others.
+- At the disk cap, clips older than the oldest kept clip are not downloaded.
 
 ### 7.4 Storage and retention  **[my call]**
 

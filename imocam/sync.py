@@ -18,7 +18,6 @@ from .state import ServiceState
 
 log = logging.getLogger(__name__)
 
-OVERLAP = timedelta(minutes=10)
 GB = 1024 ** 3
 
 
@@ -74,21 +73,37 @@ def _fetch(client: CameraClient, clip: RemoteClip, data_dir: Path, ffmpeg: Path)
 
 
 def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Path,
-              now: datetime, backfill_days: int, max_failures: int = 3) -> SyncResult:
+              now: datetime, backfill_days: int, *, full_scan: bool = False,
+              max_per_cycle: int = 20, cap_bytes: int | None = None,
+              max_failures: int = 3) -> SyncResult:
+    """Copy missing clips, newest first, at most max_per_cycle per call.
+
+    The camera sends clips at real-time speed (~1 min per 1-min clip), so each call is
+    bounded and always starts with the newest clips; older ones are caught up over later
+    cycles. Quick scans cover today and yesterday; full scans cover backfill_days.
+    """
     data_dir = Path(data_dir)
-    newest = index.newest_start()
-    window_start = newest - OVERLAP if newest else now - timedelta(days=backfill_days)
+    if full_scan:
+        scan_start = now - timedelta(days=backfill_days)
+    else:
+        scan_start = datetime.combine((now - timedelta(days=1)).date(), datetime.min.time())
 
     remote: dict[str, RemoteClip] = {}
     try:
-        for lo, hi in query_days(window_start, now):
+        for lo, hi in query_days(scan_start, now):
             for c in client.query(lo, hi):
                 remote[c.sd_path] = c
     except CameraError as e:
         return SyncResult(0, str(e))
 
-    downloaded = 0
-    for clip in select_new(list(remote.values()), index, now):
+    downloaded, errors = 0, []
+    for clip in reversed(select_new(list(remote.values()), index, now)):
+        if downloaded >= max_per_cycle:
+            break
+        if cap_bytes is not None and index.total_bytes() >= cap_bytes:
+            kept = index.oldest_ok()
+            if kept and clip.start < kept[0].start:
+                continue  # would be pruned right away
         try:
             index.add(_fetch(client, clip, data_dir, ffmpeg))
             downloaded += 1
@@ -98,15 +113,16 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
             if count >= max_failures:
                 index.add(LocalClip(sd_path=clip.sd_path, start=clip.start, end=clip.end,
                                     size_bytes=0, mp4_rel="", jpg_rel="", status="failed"))
-                continue
-            return SyncResult(downloaded, f"{clip.sd_path}: {e}")
+            else:
+                errors.append(f"{clip.sd_path}: {e}")
     if downloaded:
         log.info("copied %d new clips", downloaded)
-    return SyncResult(downloaded, None)
+    return SyncResult(downloaded, errors[0] if errors else None)
 
 
 def run_cycle(client_factory: Callable[[], AbstractContextManager[CameraClient]],
-              index: ClipIndex, cfg: Config, state: ServiceState, now: datetime) -> None:
+              index: ClipIndex, cfg: Config, state: ServiceState, now: datetime,
+              full_scan: bool = False) -> None:
     data_dir = Path(cfg.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     if not disk_ok(data_dir, int(cfg.min_free_gb * GB)):
@@ -116,7 +132,8 @@ def run_cycle(client_factory: Callable[[], AbstractContextManager[CameraClient]]
         return
     try:
         with client_factory() as client:
-            result = sync_once(client, index, data_dir, cfg.ffmpeg_path, now, cfg.backfill_days)
+            result = sync_once(client, index, data_dir, cfg.ffmpeg_path, now, cfg.backfill_days,
+                               full_scan=full_scan, cap_bytes=int(cfg.disk_cap_gb * GB))
     except CameraError as e:
         log.warning("camera unreachable: %s", e)
         with state.lock:

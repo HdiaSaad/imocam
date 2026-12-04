@@ -136,3 +136,13 @@ def test_live_busy_503(ctx, monkeypatch):
 def test_live_rejects_foreign_host(ctx):
     *_, app = ctx
     app.get("/live/sub.mp4", headers={"Host": "evil.example:8765"}, status=403)
+
+
+def test_rejects_cross_site_embedding(ctx):
+    cfg, idx, state, app = ctx
+    add(cfg, idx, 4, 10)
+    url = "/media/clips/2026-12-04/10.00.00-10.00.40.mp4"
+    app.get(url, headers={"Sec-Fetch-Site": "cross-site"}, status=403)
+    app.get("/live/sub.mp4", headers={"Sec-Fetch-Site": "same-site"}, status=403)
+    app.get(url, headers={"Sec-Fetch-Site": "same-origin"}, status=200)
+    app.get(url, headers={"Sec-Fetch-Site": "none"}, status=200)
