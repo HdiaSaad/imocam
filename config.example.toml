@@ -1,0 +1,19 @@
+# Copy to config.toml and fill in the password. config.toml is never committed.
+[camera]
+ip = "192.168.1.12"
+username = "admin"
+password = "CHANGE_ME"   # device password / safety code on the camera label
+port = 37777             # Dahua SDK port
+rtsp_port = 554
+
+[imocam]
+data_dir = "data"
+disk_cap_gb = 10
+min_free_gb = 2
+poll_seconds = 90
+backfill_days = 60
+web_port = 8765
+go2rtc_port = 1984
+ffmpeg_path = 'C:\ffmpeg-2026-04-16\bin\ffmpeg.exe'
+go2rtc_path = 'bin\go2rtc.exe'
+sdk_dir = "sdk"
