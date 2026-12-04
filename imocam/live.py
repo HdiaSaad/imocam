@@ -45,8 +45,10 @@ def live_command(cfg: Config, quality: str) -> list[str]:
     # (unplayable output: bad NAL sizes on H.264, RPS errors on H.265). The *_metadata
     # filters rewrite those units cleanly without touching the video.
     bsf = ["-bsf:v", "h264_metadata" if quality == "sub" else "hevc_metadata"]
+    # -timeout (µs): give up if the camera stops sending, so a vanished camera
+    # releases the viewer slot instead of blocking forever.
     return [str(cfg.ffmpeg_path), "-v", "error", "-rtsp_transport", "tcp",
-            "-i", rtsp_url(cfg, QUALITIES[quality]),
+            "-timeout", "5000000", "-i", rtsp_url(cfg, QUALITIES[quality]),
             "-an", "-c:v", "copy", *bsf, "-f", "mp4",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
 

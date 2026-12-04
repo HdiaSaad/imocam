@@ -61,3 +61,9 @@ def test_sub_stream_cleans_h264_parameter_sets():
     assert cmd[cmd.index("-bsf:v") + 1] == "h264_metadata"
     main = live_command(Config(camera_ip="192.168.1.12", password="pw"), "main")
     assert main[main.index("-bsf:v") + 1] == "hevc_metadata"  # HD stream: RPS errors otherwise
+
+
+def test_live_command_has_rtsp_io_timeout():
+    # Without it, a camera that vanishes mid-stream blocks the read (and the viewer slot) forever.
+    cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
+    assert cmd.index("-timeout") < cmd.index("-i") and cmd[cmd.index("-timeout") + 1] == "5000000"
