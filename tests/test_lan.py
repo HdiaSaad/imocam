@@ -60,7 +60,7 @@ def test_wrong_password_refused(lan):
 
 
 def test_forged_cookie_refused(lan):
-    lan.get("/api/status", headers={"Cookie": "imocam_session=9999999999.deadbeef"}, status=401)
+    lan.get("/api/status", headers={"Cookie": "imocam_session=9999999999.abcd.deadbeef"}, status=401)
 
 
 def test_login_throttled_after_5_failures(lan):
@@ -121,3 +121,16 @@ def test_accented_password_from_browser(tmp_path):
     r = app.post("/login", f"password={__import__('urllib.parse').parse.quote(pw)}",
                  headers={**ORIGIN, "Content-Type": "application/x-www-form-urlencoded"}, status=303)
     assert session_cookie(r) is not None
+
+
+def test_logout_revokes_the_session_server_side(tmp_path):
+    def app():
+        return TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState()),
+                       extra_environ=LAN)
+    a = app()
+    stolen = session_cookie(login(a))
+    other = session_cookie(login(a))  # another device
+    a.post("/logout", headers={**ORIGIN, "Cookie": stolen}, status=303)
+    a.get("/api/status", headers={"Cookie": stolen}, status=401)  # a copy no longer works
+    app().get("/api/status", headers={"Cookie": stolen}, status=401)  # even after a restart
+    app().get("/api/status", headers={"Cookie": other}, status=200)  # other devices stay in

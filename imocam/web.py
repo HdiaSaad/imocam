@@ -94,6 +94,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
 
     @app.post("/logout")
     def logout():
+        if auth is not None:
+            auth.revoke(bottle.request.get_cookie(COOKIE))
         bottle.response.delete_cookie(COOKIE, path="/")
         bottle.redirect("/login", 303)
 
