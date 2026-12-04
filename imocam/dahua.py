@@ -1,0 +1,174 @@
+"""Read-only client for the camera's SD card through Dahua's dhnetsdk.dll (port 37777).
+
+Only these SDK calls are used: Init, LoginEx2, QueryRecordFile, DownloadByRecordFile,
+GetDownloadPos, StopDownload, Logout, Cleanup, GetLastError. Nothing is written to the camera.
+"""
+from __future__ import annotations
+
+import ctypes as C
+import logging
+import os
+import threading
+import time
+from ctypes import wintypes as W
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+from .models import RemoteClip
+
+log = logging.getLogger(__name__)
+LLONG = C.c_longlong
+
+# SDK error codes meaning "the query found nothing" (not a failure).
+NO_RECORD_ERRORS = {0, 0x8000000D}
+
+
+class CameraError(Exception):
+    pass
+
+
+class NET_TIME(C.Structure):
+    _fields_ = [("dwYear", W.DWORD), ("dwMonth", W.DWORD), ("dwDay", W.DWORD),
+                ("dwHour", W.DWORD), ("dwMinute", W.DWORD), ("dwSecond", W.DWORD)]
+
+
+class NET_RECORDFILE_INFO(C.Structure):
+    _fields_ = [("ch", C.c_uint), ("filename", C.c_char * 124), ("framenum", C.c_uint),
+                ("size", C.c_uint), ("starttime", NET_TIME), ("endtime", NET_TIME),
+                ("driveno", C.c_uint), ("startcluster", C.c_uint),
+                ("nRecordFileType", C.c_ubyte), ("bImportantRecID", C.c_ubyte),
+                ("bHint", C.c_ubyte), ("bRecType", C.c_ubyte)]
+
+
+def net_time(dt: datetime) -> NET_TIME:
+    return NET_TIME(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+
+
+def from_net_time(t: NET_TIME) -> datetime:
+    return datetime(t.dwYear, t.dwMonth, t.dwDay, t.dwHour, t.dwMinute, t.dwSecond)
+
+
+def record_to_clip(r: NET_RECORDFILE_INFO) -> RemoteClip:
+    return RemoteClip(sd_path=r.filename.decode("utf-8", errors="replace"),
+                      start=from_net_time(r.starttime), end=from_net_time(r.endtime),
+                      size_kb=int(r.size), rec_type=int(r.nRecordFileType))
+
+
+class CameraClient(Protocol):
+    def query(self, start: datetime, end: datetime) -> list[RemoteClip]: ...
+    def download(self, clip: RemoteClip, dest: Path, timeout_s: float = 300) -> None: ...
+
+
+_DISCONNECT_CB = C.WINFUNCTYPE(None, LLONG, C.c_char_p, C.c_long, C.c_longlong)
+_sdk = None
+_sdk_lock = threading.Lock()
+_on_disconnect = _DISCONNECT_CB(lambda *a: log.info("camera connection dropped"))
+
+
+def _load_sdk(sdk_dir: Path):
+    """Load dhnetsdk.dll from sdk_dir and CLIENT_Init it once per process."""
+    global _sdk
+    with _sdk_lock:
+        if _sdk is not None:
+            return _sdk
+        dll = Path(sdk_dir) / "dhnetsdk.dll"
+        if not dll.exists():
+            raise CameraError(f"{dll} not found - run scripts/setup_sdk.ps1")
+        os.add_dll_directory(str(Path(sdk_dir).resolve()))
+        sdk = C.WinDLL(str(dll.resolve()))
+        sdk.CLIENT_Init.argtypes = [_DISCONNECT_CB, C.c_longlong]
+        sdk.CLIENT_LoginEx2.restype = LLONG
+        sdk.CLIENT_LoginEx2.argtypes = [C.c_char_p, W.WORD, C.c_char_p, C.c_char_p, C.c_int,
+                                        C.c_void_p, C.c_void_p, C.POINTER(C.c_int)]
+        sdk.CLIENT_Logout.argtypes = [LLONG]
+        sdk.CLIENT_GetLastError.restype = W.DWORD
+        sdk.CLIENT_QueryRecordFile.argtypes = [
+            LLONG, C.c_int, C.c_int, C.POINTER(NET_TIME), C.POINTER(NET_TIME), C.c_char_p,
+            C.c_void_p, C.c_int, C.POINTER(C.c_int), C.c_int, C.c_int]
+        sdk.CLIENT_DownloadByRecordFile.restype = LLONG
+        sdk.CLIENT_DownloadByRecordFile.argtypes = [
+            LLONG, C.POINTER(NET_RECORDFILE_INFO), C.c_char_p, C.c_void_p, C.c_longlong]
+        sdk.CLIENT_GetDownloadPos.argtypes = [LLONG, C.POINTER(C.c_int), C.POINTER(C.c_int)]
+        sdk.CLIENT_StopDownload.argtypes = [LLONG]
+        if not sdk.CLIENT_Init(_on_disconnect, 0):
+            raise CameraError("CLIENT_Init failed")
+        _sdk = sdk
+        return sdk
+
+
+class DahuaClient:
+    """Context manager: logs in on enter, logs out on exit."""
+
+    QUERY_CAPACITY = 1000
+
+    def __init__(self, sdk_dir: Path, ip: str, port: int, username: str, password: str):
+        self.sdk_dir, self.ip, self.port = Path(sdk_dir), ip, port
+        self._user, self._pw = username, password
+        self._login = 0
+        self._records: dict[str, NET_RECORDFILE_INFO] = {}
+        self.serial = ""
+
+    def __enter__(self) -> "DahuaClient":
+        sdk = _load_sdk(self.sdk_dir)
+        info = C.create_string_buffer(1024)
+        err = C.c_int(0)
+        self._login = sdk.CLIENT_LoginEx2(self.ip.encode(), self.port, self._user.encode(),
+                                          self._pw.encode(), 0, None, info, C.byref(err))
+        if not self._login:
+            raise CameraError(f"login to {self.ip}:{self.port} failed "
+                              f"(err={err.value}, sdk=0x{sdk.CLIENT_GetLastError():x})")
+        self.serial = info.raw[:48].split(b"\0")[0].decode(errors="replace")
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._login:
+            _sdk.CLIENT_Logout(self._login)
+            self._login = 0
+
+    def query(self, start: datetime, end: datetime) -> list[RemoteClip]:
+        arr = (NET_RECORDFILE_INFO * self.QUERY_CAPACITY)()
+        n = C.c_int(0)
+        a, b = net_time(start), net_time(end)
+        ok = _sdk.CLIENT_QueryRecordFile(self._login, 0, 0, C.byref(a), C.byref(b), None, arr,
+                                         C.sizeof(arr), C.byref(n), 10000, 0)
+        if not ok:
+            code = _sdk.CLIENT_GetLastError()
+            if n.value == 0 and code in NO_RECORD_ERRORS:
+                return []
+            raise CameraError(f"record query failed (sdk=0x{code:x})")
+        records = [arr[i] for i in range(n.value)]
+        clips = []
+        for r in records:
+            c = record_to_clip(r)
+            kept = NET_RECORDFILE_INFO()
+            C.memmove(C.byref(kept), C.byref(r), C.sizeof(r))
+            self._records[c.sd_path] = kept
+            clips.append(c)
+        return sorted(clips, key=lambda c: c.start)
+
+    def download(self, clip: RemoteClip, dest: Path, timeout_s: float = 300) -> None:
+        rec = self._records.get(clip.sd_path)
+        if rec is None:
+            raise CameraError(f"clip not from a query on this session: {clip.sd_path}")
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        h = _sdk.CLIENT_DownloadByRecordFile(self._login, C.byref(rec),
+                                             str(dest).encode("mbcs"), None, 0)
+        if not h:
+            raise CameraError(f"download start failed (sdk=0x{_sdk.CLIENT_GetLastError():x})")
+        total, got = C.c_int(0), C.c_int(0)
+        deadline = time.monotonic() + timeout_s
+        done = False
+        try:
+            while time.monotonic() < deadline:
+                _sdk.CLIENT_GetDownloadPos(h, C.byref(total), C.byref(got))
+                if total.value > 0 and got.value >= total.value:
+                    done = True
+                    break
+                time.sleep(0.5)
+        finally:
+            _sdk.CLIENT_StopDownload(h)
+        if not done or not dest.exists() or dest.stat().st_size == 0:
+            dest.unlink(missing_ok=True)
+            raise CameraError(f"download incomplete ({got.value}/{total.value} KB)")
