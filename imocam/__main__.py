@@ -13,6 +13,7 @@ from .config import ConfigError, load_config
 from .dahua import CameraError, DahuaClient
 from .discover import find_camera, load_saved_ip, save_ip
 from .index import ClipIndex
+from .instance import acquire_instance_lock
 from .logsetup import setup_logging
 from .state import ServiceState
 from .sync import run_cycle
@@ -65,6 +66,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"imocam: {e}")
         return 2
 
+    lock = acquire_instance_lock(cfg.data_dir)
+    if lock is None:
+        print(f"imocam is already running (see http://127.0.0.1:{cfg.web_port})")
+        return 1
     setup_logging(cfg.data_dir, [cfg.password])
     index = ClipIndex(Path(cfg.data_dir) / "imocam.db")
     state = ServiceState(camera_ip=load_saved_ip(cfg.data_dir) or cfg.camera_ip)
