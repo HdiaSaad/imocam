@@ -13,7 +13,7 @@ import time
 from ctypes import wintypes as W
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .models import RemoteClip
 
@@ -55,9 +55,38 @@ def record_to_clip(r: NET_RECORDFILE_INFO) -> RemoteClip:
                       size_kb=int(r.size), rec_type=int(r.nRecordFileType))
 
 
+def download_timeout(clip: RemoteClip) -> float:
+    """The camera sends at real-time speed: allow twice the clip length plus a margin."""
+    return max(120.0, 2 * (clip.end - clip.start).total_seconds() + 60)
+
+
+def wait_for_download(get_pos: Callable[[], tuple[bool, int, int]], timeout_s: float, *,
+                      stall_s: float = 30, poll_s: float = 0.5,
+                      clock: Callable[[], float] = time.monotonic,
+                      sleep: Callable[[float], None] = time.sleep) -> None:
+    """Poll (ok, total_kb, got_kb) until complete. Raises CameraError if the SDK reports an
+    error, if no progress is made for stall_s seconds, or after timeout_s overall."""
+    start = last_change = clock()
+    last_got = -1
+    while True:
+        ok, total, got = get_pos()
+        if not ok:
+            raise CameraError("download failed (SDK lost the transfer)")
+        if total > 0 and got >= total:
+            return
+        now = clock()
+        if got != last_got:
+            last_got, last_change = got, now
+        elif now - last_change >= stall_s:
+            raise CameraError(f"download stalled at {got}/{total} KB")
+        if now - start >= timeout_s:
+            raise CameraError(f"download timed out at {got}/{total} KB")
+        sleep(poll_s)
+
+
 class CameraClient(Protocol):
     def query(self, start: datetime, end: datetime) -> list[RemoteClip]: ...
-    def download(self, clip: RemoteClip, dest: Path, timeout_s: float = 300) -> None: ...
+    def download(self, clip: RemoteClip, dest: Path, timeout_s: float | None = None) -> None: ...
 
 
 _DISCONNECT_CB = C.WINFUNCTYPE(None, LLONG, C.c_char_p, C.c_long, C.c_longlong)
@@ -147,7 +176,7 @@ class DahuaClient:
             clips.append(c)
         return sorted(clips, key=lambda c: c.start)
 
-    def download(self, clip: RemoteClip, dest: Path, timeout_s: float = 300) -> None:
+    def download(self, clip: RemoteClip, dest: Path, timeout_s: float | None = None) -> None:
         rec = self._records.get(clip.sd_path)
         if rec is None:
             raise CameraError(f"clip not from a query on this session: {clip.sd_path}")
@@ -158,17 +187,17 @@ class DahuaClient:
         if not h:
             raise CameraError(f"download start failed (sdk=0x{_sdk.CLIENT_GetLastError():x})")
         total, got = C.c_int(0), C.c_int(0)
-        deadline = time.monotonic() + timeout_s
-        done = False
+
+        def pos() -> tuple[bool, int, int]:
+            ok = _sdk.CLIENT_GetDownloadPos(h, C.byref(total), C.byref(got))
+            return bool(ok), total.value, got.value
         try:
-            while time.monotonic() < deadline:
-                _sdk.CLIENT_GetDownloadPos(h, C.byref(total), C.byref(got))
-                if total.value > 0 and got.value >= total.value:
-                    done = True
-                    break
-                time.sleep(0.5)
+            wait_for_download(pos, timeout_s or download_timeout(clip))
+        except CameraError:
+            dest.unlink(missing_ok=True)
+            raise
         finally:
             _sdk.CLIENT_StopDownload(h)
-        if not done or not dest.exists() or dest.stat().st_size == 0:
+        if not dest.exists() or dest.stat().st_size == 0:
             dest.unlink(missing_ok=True)
-            raise CameraError(f"download incomplete ({got.value}/{total.value} KB)")
+            raise CameraError("download produced an empty file")
