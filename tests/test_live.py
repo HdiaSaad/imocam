@@ -59,4 +59,5 @@ def test_sub_stream_cleans_h264_parameter_sets():
     # This camera pads SPS/PPS with zero bytes; without h264_metadata the MP4 is unplayable.
     cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
     assert cmd[cmd.index("-bsf:v") + 1] == "h264_metadata"
-    assert "-bsf:v" not in live_command(Config(camera_ip="192.168.1.12", password="pw"), "main")
+    main = live_command(Config(camera_ip="192.168.1.12", password="pw"), "main")
+    assert main[main.index("-bsf:v") + 1] == "hevc_metadata"  # HD stream: RPS errors otherwise
