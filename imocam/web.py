@@ -1,13 +1,16 @@
-"""Local web UI and JSON API (served on 127.0.0.1 only)."""
+"""Web UI and JSON API: on 127.0.0.1, and on the PC's LAN IP when lan_ip is set
+(LAN viewers must log in; this PC itself needs no login)."""
 from __future__ import annotations
 
 import json
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from typing import Callable
 
 import bottle
 
+from .auth import COOKIE, SESSION_DAYS, WebAuth
 from .config import Config
 from .index import ClipIndex
 from .live import QUALITIES, LiveBusy, LiveLimiter, stream_live
@@ -33,12 +36,21 @@ class _Body:
         self.gen.close()
 
 
-def make_app(cfg: Config, index: ClipIndex, state: ServiceState) -> bottle.Bottle:
+LOOPBACK = {"127.0.0.1", "::1"}
+PUBLIC_PATHS = ("/login", "/static/style.css")
+
+
+def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
+             verify_ip: Callable[[str], bool] | None = None) -> bottle.Bottle:
     app = bottle.Bottle()
     data_dir = Path(cfg.data_dir).resolve()
     clips_root = data_dir / "clips"
-    allowed_hosts = {"127.0.0.1", "localhost"}
+    allowed_hosts = {"127.0.0.1", "localhost"} | ({cfg.lan_ip} if cfg.lan_ip else set())
     limiter = LiveLimiter()
+    auth = WebAuth(data_dir, cfg.web_password) if cfg.lan_ip else None
+
+    def is_local() -> bool:
+        return bottle.request.remote_addr in LOOPBACK
 
     @app.hook("before_request")
     def check_host():
@@ -54,6 +66,36 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState) -> bottle.Bottl
             o_host = origin.split("://", 1)[-1].rsplit(":", 1)[0]
             if o_host not in allowed_hosts:
                 bottle.abort(403, "forbidden origin")
+        if is_local() or bottle.request.path in PUBLIC_PATHS:
+            return
+        if auth is None or not auth.valid(bottle.request.get_cookie(COOKIE)):
+            if bottle.request.path == "/":
+                bottle.redirect("/login", 303)
+            bottle.abort(401, "login required")
+
+    @app.get("/login")
+    def login_page():
+        if is_local():
+            bottle.redirect("/", 303)
+        return bottle.static_file("login.html", root=str(STATIC))
+
+    @app.post("/login")
+    def login():
+        ip = bottle.request.remote_addr
+        if auth is None:
+            bottle.abort(404, "not found")
+        if auth.blocked(ip):
+            bottle.abort(429, "too many attempts, try again in 15 minutes")
+        if not auth.check_password(ip, bottle.request.forms.getunicode("password") or ""):
+            bottle.redirect("/login?e=1", 303)
+        bottle.response.set_cookie(COOKIE, auth.new_session(), path="/", httponly=True,
+                                   samesite="strict", max_age=SESSION_DAYS * 86400)
+        bottle.redirect("/", 303)
+
+    @app.post("/logout")
+    def logout():
+        bottle.response.delete_cookie(COOKIE, path="/")
+        bottle.redirect("/login", 303)
 
     @app.get("/")
     def home():
@@ -73,6 +115,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState) -> bottle.Bottl
         if quality not in QUALITIES:
             bottle.abort(404, "unknown quality")
         live_cfg = replace(cfg, camera_ip=state.camera_ip or cfg.camera_ip)
+        if verify_ip and not verify_ip(live_cfg.camera_ip):
+            bottle.abort(502, "camera not found at its address")
         gen = stream_live(live_cfg, quality, limiter)
         try:
             first = next(gen)

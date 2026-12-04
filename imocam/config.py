@@ -28,6 +28,8 @@ class Config:
     web_port: int = 8765
     ffmpeg_path: Path = Path(r"C:\ffmpeg-2026-04-16\bin\ffmpeg.exe")
     sdk_dir: Path = Path("sdk")
+    lan_ip: str = ""         # this PC's fixed LAN IP: also serve the UI there
+    web_password: str = ""   # required when lan_ip is set (LAN viewers must log in)
 
 
 _CAMERA_KEYS = {"ip": "camera_ip", "username": "username", "password": "password",
@@ -57,6 +59,8 @@ def load_config(path: Path) -> Config:
         if not values.get(required):
             raise ConfigError(f"missing [camera] {required}")
 
+    if values.get("lan_ip") and len(values.get("web_password", "")) < 10:
+        raise ConfigError("[imocam] lan_ip needs a web_password of at least 10 characters")
     if "camera_mac" in values:
         values["camera_mac"] = values["camera_mac"].strip().lower().replace(":", "-")
     cfg = Config(**values)

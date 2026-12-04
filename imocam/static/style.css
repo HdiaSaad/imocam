@@ -43,3 +43,13 @@ video { width: 100%; max-height: 72vh; background: #000; border-radius: 6px; }
 .player-foot { justify-content: flex-end; margin-top: 8px; }
 a { color: var(--accent); }
 .hevc { color: var(--muted); }
+body.login { display: grid; place-items: center; min-height: 100vh; }
+.login-box { display: grid; gap: 10px; width: min(300px, 86vw); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 8px; padding: 24px; }
+.login-box h1 { margin: 0 0 8px; font-size: 20px; }
+.login-box label { color: var(--muted); }
+.login-box input { background: var(--bg); color: var(--text); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 9px 10px; font-size: 15px; }
+.login-box button { padding: 9px; }
+.login-err { color: var(--bad); margin: 0; }
+#logout { margin-left: auto; }

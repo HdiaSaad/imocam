@@ -17,3 +17,7 @@ backfill_days = 30
 web_port = 8765
 ffmpeg_path = 'C:\ffmpeg-2026-04-16\bin\ffmpeg.exe'
 sdk_dir = "sdk"
+# Access from other devices at home: this PC's fixed IP, and a password (10+ chars)
+# asked on those devices. Leave lan_ip empty to keep imocam on this PC only.
+lan_ip = ""
+web_password = ""

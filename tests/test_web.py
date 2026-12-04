@@ -9,13 +9,15 @@ from imocam.models import LocalClip
 from imocam.state import ServiceState
 from imocam.web import make_app
 
+LOCAL = {"REMOTE_ADDR": "127.0.0.1"}
+
 
 @pytest.fixture
 def ctx(tmp_path):
     cfg = Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
     idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
     (tmp_path / "secret.txt").write_text("nope")
-    return cfg, idx, state, TestApp(make_app(cfg, idx, state))
+    return cfg, idx, state, TestApp(make_app(cfg, idx, state), extra_environ=LOCAL)
 
 
 def add(cfg, idx, day, hh):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -57,6 +58,13 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
         stop.wait(cfg.poll_seconds)
 
 
+def listen_addresses(cfg) -> str:
+    addrs = [f"127.0.0.1:{cfg.web_port}"]
+    if cfg.lan_ip:
+        addrs.append(f"{cfg.lan_ip}:{cfg.web_port}")
+    return " ".join(addrs)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="imocam")
     ap.add_argument("--config", default="config.toml")
@@ -71,16 +79,25 @@ def main(argv: list[str] | None = None) -> int:
     if lock is None:
         print(f"imocam is already running (see http://127.0.0.1:{cfg.web_port})")
         return 1
-    setup_logging(cfg.data_dir, [cfg.password])
+    setup_logging(cfg.data_dir, [cfg.password, cfg.web_password])
     index = ClipIndex(Path(cfg.data_dir) / "imocam.db")
     state = ServiceState(camera_ip=load_saved_ip(cfg.data_dir) or cfg.camera_ip)
     stop = threading.Event()
     threading.Thread(target=sync_loop, args=(cfg, index, state, stop), name="sync",
                      daemon=True).start()
-    log.info("imocam on http://127.0.0.1:%d", cfg.web_port)
+    app = make_app(cfg, index, state,
+                   verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port))
+    listen = listen_addresses(cfg)
+    log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
     try:
-        waitress.serve(make_app(cfg, index, state), host="127.0.0.1", port=cfg.web_port,
-                       threads=8, _quiet=True)
+        try:
+            waitress.serve(app, listen=listen, threads=8, _quiet=True)
+        except OSError as e:  # LAN IP not present (network down, IP changed)
+            if not cfg.lan_ip:
+                raise
+            log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
+            waitress.serve(app, listen=listen_addresses(replace(cfg, lan_ip="")),
+                           threads=8, _quiet=True)
     finally:
         stop.set()
     return 0

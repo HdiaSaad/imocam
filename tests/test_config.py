@@ -33,3 +33,18 @@ def test_rtsp_url_encodes_credentials():
     cfg = Config(camera_ip="192.168.1.12", password="p@ss:w/rd#%")
     assert rtsp_url(cfg, 1) == ("rtsp://admin:p%40ss%3Aw%2Frd%23%25@192.168.1.12:554"
                                 "/cam/realmonitor?channel=1&subtype=1")
+
+
+def _write(tmp_path, extra):
+    p = tmp_path / "c.toml"
+    p.write_text('[camera]\nip = "192.168.1.12"\npassword = "x"\n[imocam]\n' + extra, encoding="utf-8")
+    return p
+
+
+def test_lan_needs_a_web_password(tmp_path):
+    with pytest.raises(ConfigError, match="web_password"):
+        load_config(_write(tmp_path, 'lan_ip = "192.168.1.9"\n'))
+    with pytest.raises(ConfigError, match="web_password"):
+        load_config(_write(tmp_path, 'lan_ip = "192.168.1.9"\nweb_password = "short"\n'))
+    cfg = load_config(_write(tmp_path, 'lan_ip = "192.168.1.9"\nweb_password = "long enough pw"\n'))
+    assert cfg.lan_ip == "192.168.1.9"

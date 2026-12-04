@@ -17,9 +17,18 @@ function ago(iso) {
   return m < 1 ? "à l'instant" : `il y a ${m} min`;
 }
 
+// Session expired (viewer on the home network): back to the login page.
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/login"; throw new Error("login required"); }
+  return r;
+}
+const remote = !["127.0.0.1", "localhost"].includes(location.hostname);
+$("logout").hidden = !remote;
+
 async function refreshStatus() {
   try {
-    const s = await (await fetch("/api/status")).json();
+    const s = await (await api("/api/status")).json();
     $("cam").innerHTML = `<i class="dot ${s.camera_online ? "ok" : "bad"}"></i>caméra ${s.camera_online ? "en ligne" : "hors ligne"}`;
     $("sync").textContent = `synchro ${ago(s.last_sync)}` + (s.backlog ? ` · ${s.backlog} clips en attente` : "");
     $("disk").textContent = `${s.clip_count} clips · ${size(s.disk_used)} / ${size(s.disk_cap)}`;
@@ -71,7 +80,15 @@ $("stop").addEventListener("click", () => {
 
 async function loadDay() {
   const day = $("day").value;
-  const clips = await (await fetch(`/api/clips?date=${day}`)).json();
+  let clips;
+  try {
+    const r = await api(`/api/clips?date=${day}`);
+    if (!r.ok) throw new Error(r.status);
+    clips = await r.json();
+  } catch {
+    $("day-info").textContent = "impossible de charger les clips";
+    return;
+  }
   const grid = $("grid");
   grid.replaceChildren(...clips.map((c) => {
     const card = document.createElement("button");
@@ -126,9 +143,22 @@ $("del").addEventListener("click", async () => {
   }
   const id = current.id;
   closePlayer();
-  await fetch(`/api/clips/${id}`, { method: "DELETE" });
+  try {
+    const r = await api(`/api/clips/${id}`, { method: "DELETE" });
+    if (!r.ok && r.status !== 404) throw new Error(r.status);
+  } catch {
+    $("err").textContent = "suppression impossible";
+    $("err").hidden = false;
+  }
   loadDay();
   refreshStatus();
+});
+
+// No stream in a hidden tab (saves the camera, network and CPU); resume when shown.
+let pausedHidden = false;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && liveOn) { pausedHidden = true; liveOn = false; showLive(); }
+  else if (!document.hidden && pausedHidden) { pausedHidden = false; liveOn = true; showLive(); }
 });
 
 $("day").value = isoDay(new Date());

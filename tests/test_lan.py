@@ -1,0 +1,114 @@
+"""Access from the home network (192.168.1.x): password required, localhost unchanged."""
+import pytest
+from webtest import TestApp
+
+from imocam import live
+from imocam.config import Config
+from imocam.index import ClipIndex
+from imocam.state import ServiceState
+from imocam.web import make_app
+
+LAN = {"REMOTE_ADDR": "192.168.1.50", "HTTP_HOST": "192.168.1.9:8765"}
+ORIGIN = {"Origin": "http://192.168.1.9:8765"}
+PW = "correct horse battery"
+
+
+def lan_cfg(tmp_path, pw=PW):
+    return Config(camera_ip="192.168.1.12", password="campw", data_dir=tmp_path,
+                  lan_ip="192.168.1.9", web_password=pw)
+
+
+@pytest.fixture
+def lan(tmp_path):
+    cfg = lan_cfg(tmp_path)
+    return TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState()), extra_environ=LAN)
+
+
+def login(app, pw=PW, status=303):
+    return app.post("/login", {"password": pw}, headers=ORIGIN, status=status)
+
+
+def session_cookie(resp):
+    sc = [v for k, v in resp.headerlist if k == "Set-Cookie" and v.startswith("imocam_session=")]
+    return sc[0].split(";", 1)[0] if sc else None
+
+
+def test_lan_needs_login(lan):
+    lan.get("/api/status", status=401)
+    lan.get("/live/sub.mp4", status=401)
+    lan.get("/media/clips/x.mp4", status=401)
+    assert lan.get("/", status=303).headers["Location"].endswith("/login")
+    assert "Mot de passe" in lan.get("/login").text
+    lan.get("/static/style.css", status=200)
+
+
+def test_lan_login_gives_access(lan):
+    r = login(lan)
+    assert r.headers["Location"].endswith("/")
+    cookie = session_cookie(r)
+    lan.get("/api/status", headers={"Cookie": cookie}, status=200)
+
+
+def test_session_cookie_flags(lan):
+    sc = [v for k, v in login(lan).headerlist if k == "Set-Cookie"][0].lower()
+    assert "httponly" in sc and "samesite=strict" in sc and "max-age=" in sc
+
+
+def test_wrong_password_refused(lan):
+    r = login(lan, "nope")
+    assert "/login?e=1" in r.headers["Location"] and session_cookie(r) is None
+
+
+def test_forged_cookie_refused(lan):
+    lan.get("/api/status", headers={"Cookie": "imocam_session=9999999999.deadbeef"}, status=401)
+
+
+def test_login_throttled_after_5_failures(lan):
+    for _ in range(5):
+        login(lan, "nope")
+    login(lan, PW, status=429)  # even the right password, for a while
+
+
+def test_password_change_ends_sessions(tmp_path):
+    a = TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState()),
+                extra_environ=LAN)
+    cookie = session_cookie(login(a))
+    b = TestApp(make_app(lan_cfg(tmp_path, "another password"), ClipIndex(tmp_path / "i.db"),
+                         ServiceState()), extra_environ=LAN)
+    b.get("/api/status", headers={"Cookie": cookie}, status=401)
+    a2 = TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState()),
+                 extra_environ=LAN)
+    a2.get("/api/status", headers={"Cookie": cookie}, status=200)  # survives a restart
+
+
+def test_logout(lan):
+    cookie = session_cookie(login(lan))
+    r = lan.post("/logout", headers={**ORIGIN, "Cookie": cookie}, status=303)
+    assert "imocam_session=;" in [v for k, v in r.headerlist if k == "Set-Cookie"][0].replace('""', "")
+
+
+def test_login_from_foreign_origin_refused(lan):
+    lan.post("/login", {"password": PW}, headers={"Origin": "http://evil.example"}, status=403)
+
+
+def test_localhost_needs_no_login(tmp_path):
+    app = TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState()),
+                  extra_environ={"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8765"})
+    app.get("/api/status", status=200)
+
+
+def test_lan_host_refused_when_lan_disabled(tmp_path):
+    cfg = Config(camera_ip="192.168.1.12", password="campw", data_dir=tmp_path)
+    app = TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState()), extra_environ=LAN)
+    app.get("/api/status", status=403)
+
+
+def test_live_refuses_device_with_wrong_mac(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(live.subprocess, "Popen", lambda *a, **k: started.append(a))
+    cfg = Config(camera_ip="192.168.1.12", password="campw", data_dir=tmp_path)
+    app = TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState(),
+                           verify_ip=lambda ip: False),
+                  extra_environ={"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8765"})
+    app.get("/live/sub.mp4", status=502)
+    assert started == []

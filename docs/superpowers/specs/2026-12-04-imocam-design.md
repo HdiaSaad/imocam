@@ -86,7 +86,7 @@ Volume: ~70 clips/day ≈ 120 MB/day ≈ 3.5 GB/month.
 
 ```
  Camera 192.168.1.12
-   ├─ RTSP :554 ──────────► go2rtc ──► browser live view (WebRTC/MSE)
+   ├─ RTSP :554 ──────────► ffmpeg (copy → fMP4) ──► browser live view
    └─ Dahua :37777 ◄─────── imocam service (Python, ctypes → dhnetsdk.dll)
                                • every 1–2 min: login, QueryRecordFile, download new clips
                                • .dav → .mp4 (ffmpeg -c copy) + thumbnail, index in SQLite
@@ -162,18 +162,19 @@ Clip playback: `.mp4` H.265 served from disk. If the browser can't play HEVC, sh
 
 - `config.toml` (gitignored): camera IP, user, password, ports, poll interval, data
   folder, disk cap. `config.example.toml` committed.
-- Never log the password or credentialed URLs (go2rtc config file also contains the
-  password → keep it in a gitignored/generated location).
+- Never log the password or credentialed URLs (log lines are redacted). The RTSP URL,
+  with the password, is on ffmpeg's command line: visible to processes of the same
+  Windows user only (ffmpeg has no other way to receive it).
 - Note: the password is also in plaintext in the old project
   `C:\Users\Ultrapc\Desktop\CameraAi\info` and `DownloadIMOU.py`.
 
 ### 7.8 Running
 
 - Python 3.12 (installed), minimal deps. `ffmpeg.exe` (already at
-  `C:\ffmpeg-2026-04-16\bin`) and `go2rtc.exe` in `bin/` or configurable paths.
+  `C:\ffmpeg-2026-04-16\bin`, configurable) and `dhnetsdk.dll` in `sdk/`.
 - Autostart: Windows Task Scheduler "at logon", hidden. (The PC doesn't need to be on
   24/7 — the camera records regardless; imocam catches up when the PC starts.)
-- Log file with rotation. The service supervises go2rtc and restarts it on crash.
+- Log file with rotation. One ffmpeg per live viewer, started and killed by imocam.
 
 ### 7.9 Camera IP changes (owner request, 2026-12-04)
 
@@ -182,8 +183,8 @@ again by itself:
 - Config holds the last known IP and the camera **serial** (`9F0000000000000`).
 - When login fails, scan the camera's /24 subnet for hosts with TCP 37777 open, log in to
   each, and accept only the one whose serial matches. Save the found IP to
-  `data/run/camera_ip.txt` (used before the config IP on next start), and restart
-  go2rtc with the new IP.
+  `data/run/camera_ip.txt` (used before the config IP on next start); the live view
+  follows the new IP.
 - The owner may also set a DHCP reservation on the router (optional, recommended).
 
 ## 8. Constraints and risks
@@ -198,6 +199,6 @@ again by itself:
 ## 9. Left to the builder
 
 - Python libraries (web server, TOML), project layout, ctypes wrapper structure.
-- Exact go2rtc config, ffmpeg flags, polling/backoff details, logging format.
+- Exact ffmpeg flags, polling/backoff details, logging format.
 - Tests: unit tests for clip-identity/sync-window logic, retention, filename parsing;
   manual end-to-end against the real camera.
