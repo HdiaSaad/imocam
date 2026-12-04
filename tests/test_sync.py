@@ -1,0 +1,156 @@
+import shutil
+from datetime import datetime, timedelta
+
+import pytest
+
+from imocam import sync
+from imocam.config import Config
+from imocam.dahua import CameraError
+from imocam.index import ClipIndex
+from imocam.models import RemoteClip
+from imocam.state import ServiceState
+from imocam.sync import local_paths, query_days, run_cycle, select_new, sync_once
+from tests.conftest import FFMPEG
+
+NOW = datetime(2026, 12, 4, 18, 0, 0)
+
+
+def rc(start, secs=40):
+    return RemoteClip(sd_path=f"/mnt/sd/{start:%Y-%m-%d}/{start:%H.%M.%S}.dav", start=start,
+                      end=start + timedelta(seconds=secs), size_kb=100, rec_type=2)
+
+
+class FakeClient:
+    def __init__(self, clips, src, fail=None):
+        self.clips, self.src, self.fail = clips, src, set(fail or ())
+        self.windows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def query(self, start, end):
+        self.windows.append((start, end))
+        return [c for c in self.clips if start <= c.start <= end]
+
+    def download(self, clip, dest, timeout_s=300):
+        if clip.sd_path in self.fail:
+            dest.write_bytes(b"partial")
+            raise CameraError("boom")
+        shutil.copy(self.src, dest)
+
+
+@pytest.fixture
+def env(tmp_path, hevc_clip):
+    return tmp_path, ClipIndex(tmp_path / "i.db"), hevc_clip
+
+
+def test_query_days_single_and_multi():
+    w = query_days(datetime(2026, 12, 4, 17, 0), datetime(2026, 12, 4, 18, 0))
+    assert w == [(datetime(2026, 12, 4, 17, 0), datetime(2026, 12, 4, 23, 59, 59)),
+                 (datetime(2026, 12, 5), datetime(2026, 12, 5, 23, 59, 59))]
+    assert len(query_days(datetime(2026, 12, 1, 8, 0), datetime(2026, 12, 4, 18, 0))) == 5
+
+
+def test_local_paths():
+    c = RemoteClip("x", datetime(2026, 12, 4, 17, 15, 31), datetime(2026, 12, 4, 17, 16, 26), 1, 2)
+    assert local_paths(c) == ("clips/2026-12-04/17.15.31-17.16.26.mp4",
+                              "clips/2026-12-04/17.15.31-17.16.26.jpg")
+
+
+def test_select_new_skips_known_and_unsettled(tmp_path):
+    idx = ClipIndex(tmp_path / "i.db")
+    last = rc(NOW - timedelta(seconds=50))  # ends 10 s before NOW
+    assert select_new([last], idx, NOW) == []
+    assert select_new([last], idx, NOW + timedelta(seconds=30)) == [last]
+
+
+def test_select_new_keeps_older_clips_even_if_recent_clock(tmp_path):
+    idx = ClipIndex(tmp_path / "i.db")
+    a, b = rc(NOW - timedelta(seconds=20)), rc(NOW - timedelta(seconds=10))
+    assert select_new([b, a], idx, NOW) == [a]
+
+
+def test_sync_downloads_in_order(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
+    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 60)
+    assert r.downloaded == 3 and r.error is None and idx.count_ok() == 3
+    for c in idx.oldest_ok():
+        assert (d / c.mp4_rel).exists() and (d / c.jpg_rel).exists()
+    assert list((d / "tmp").iterdir()) == []
+
+
+def test_backfill_across_days(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(days=n)) for n in (5, 3, 1)]
+    fake = FakeClient(clips, src)
+    assert sync_once(fake, idx, d, FFMPEG, NOW, 60).downloaded == 3
+    assert len(fake.windows) >= 3
+
+
+def test_second_run_uses_newest_start(env):
+    d, idx, src = env
+    c = rc(NOW - timedelta(hours=1))
+    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60)
+    fake = FakeClient([c], src)
+    sync_once(fake, idx, d, FFMPEG, NOW, 60)
+    assert fake.windows[0][0] == c.start - timedelta(minutes=10)
+
+
+def test_failed_download_cleans_up_and_retries(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
+    r = sync_once(FakeClient(clips, src, fail={clips[1].sd_path}), idx, d, FFMPEG, NOW, 60)
+    assert r.error and r.downloaded == 1 and idx.count_ok() == 1
+    assert list((d / "tmp").iterdir()) == []
+    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 60)
+    assert r.error is None and idx.count_ok() == 3
+
+
+def test_gives_up_after_three_failures(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=2)), rc(NOW - timedelta(hours=1))]
+    for _ in range(3):
+        sync_once(FakeClient(clips, src, fail={clips[0].sd_path}), idx, d, FFMPEG, NOW, 60)
+    assert idx.known(clips[0].sd_path) and idx.count_ok() == 1
+    assert idx.oldest_ok()[0].sd_path == clips[1].sd_path
+
+
+def test_pruned_not_redownloaded(env):
+    d, idx, src = env
+    c = rc(NOW - timedelta(hours=1))
+    sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60)
+    idx.mark(idx.oldest_ok()[0].id, "pruned")
+    assert sync_once(FakeClient([c], src), idx, d, FFMPEG, NOW, 60).downloaded == 0
+
+
+def cfg_for(d):
+    return Config(camera_ip="192.168.1.12", password="pw", data_dir=d)
+
+
+def test_run_cycle_camera_down(tmp_path):
+    idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
+
+    def factory():
+        raise CameraError("login failed")
+    run_cycle(factory, idx, cfg_for(tmp_path), state, NOW)
+    assert state.camera_online is False and "login failed" in state.last_error
+
+
+def test_run_cycle_disk_low(tmp_path, monkeypatch):
+    idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
+    monkeypatch.setattr(sync, "disk_ok", lambda d, m: False)
+    called = []
+    run_cycle(lambda: called.append(1), idx, cfg_for(tmp_path), state, NOW)
+    assert called == [] and state.last_error == "disk low"
+
+
+def test_run_cycle_success_updates_state(env):
+    d, idx, src = env
+    state = ServiceState()
+    run_cycle(lambda: FakeClient([rc(NOW - timedelta(hours=1))], src), idx, cfg_for(d), state, NOW)
+    assert state.camera_online and state.last_error is None and state.last_downloaded == 1
+    assert state.last_sync == NOW and state.snapshot()["last_sync"] == NOW.isoformat()
