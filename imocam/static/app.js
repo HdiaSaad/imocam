@@ -9,7 +9,7 @@ const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDa
 const hhmmss = (iso) => iso.slice(11, 19);
 const dur = (s) => `${Math.floor(s / 60)}:${pad(s % 60)}`;
 const mb = (b) => (b / 1048576).toFixed(0) + " Mo";
-const gb = (b) => (b / 1073741824).toFixed(1);
+const size = (b) => b < 1073741824 ? mb(b) : (b / 1073741824).toFixed(1) + " Go";
 
 function ago(iso) {
   if (!iso) return "jamais";
@@ -22,7 +22,7 @@ async function refreshStatus() {
     const s = await (await fetch("/api/status")).json();
     $("cam").innerHTML = `<i class="dot ${s.camera_online ? "ok" : "bad"}"></i>caméra ${s.camera_online ? "en ligne" : "hors ligne"}`;
     $("sync").textContent = `synchro ${ago(s.last_sync)}`;
-    $("disk").textContent = `${s.clip_count} clips · ${gb(s.disk_used)} / ${gb(s.disk_cap)} Go`;
+    $("disk").textContent = `${s.clip_count} clips · ${size(s.disk_used)} / ${size(s.disk_cap)}`;
     $("err").hidden = !s.last_error;
     $("err").textContent = s.last_error || "";
   } catch {
