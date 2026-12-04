@@ -112,3 +112,12 @@ def test_live_refuses_device_with_wrong_mac(tmp_path, monkeypatch):
                   extra_environ={"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8765"})
     app.get("/live/sub.mp4", status=502)
     assert started == []
+
+
+def test_accented_password_from_browser(tmp_path):
+    pw = "forêt-étoile-caméra-42"
+    app = TestApp(make_app(lan_cfg(tmp_path, pw), ClipIndex(tmp_path / "i.db"), ServiceState()),
+                  extra_environ=LAN)
+    r = app.post("/login", f"password={__import__('urllib.parse').parse.quote(pw)}",
+                 headers={**ORIGIN, "Content-Type": "application/x-www-form-urlencoded"}, status=303)
+    assert session_cookie(r) is not None
