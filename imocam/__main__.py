@@ -22,8 +22,9 @@ log = logging.getLogger("imocam")
 FULL_SCAN_EVERY = timedelta(hours=1)
 
 
-def needs_full_scan(last_full: datetime | None, now: datetime) -> bool:
-    return last_full is None or now - last_full >= FULL_SCAN_EVERY
+def needs_full_scan(last_full: datetime | None, now: datetime, backlog: int = 0) -> bool:
+    """Full scans find older missing clips: at start, hourly, and while a backlog remains."""
+    return last_full is None or backlog > 0 or now - last_full >= FULL_SCAN_EVERY
 
 
 def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event) -> None:
@@ -43,7 +44,7 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
     last_full = None
     while not stop.is_set():
         now = datetime.now()
-        full = needs_full_scan(last_full, now)
+        full = needs_full_scan(last_full, now, state.backlog)
         try:
             run_cycle(factory, index, cfg, state, now, full_scan=full, discover=discover,
                       on_ip_change=lambda ip: save_ip(cfg.data_dir, ip))

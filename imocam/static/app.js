@@ -21,7 +21,7 @@ async function refreshStatus() {
   try {
     const s = await (await fetch("/api/status")).json();
     $("cam").innerHTML = `<i class="dot ${s.camera_online ? "ok" : "bad"}"></i>caméra ${s.camera_online ? "en ligne" : "hors ligne"}`;
-    $("sync").textContent = `synchro ${ago(s.last_sync)}`;
+    $("sync").textContent = `synchro ${ago(s.last_sync)}` + (s.backlog ? ` · ${s.backlog} clips en attente` : "");
     $("disk").textContent = `${s.clip_count} clips · ${size(s.disk_used)} / ${size(s.disk_cap)}`;
     $("err").hidden = !s.last_error;
     $("err").textContent = s.last_error || "";

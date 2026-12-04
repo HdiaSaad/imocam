@@ -25,6 +25,7 @@ GB = 1024 ** 3
 class SyncResult:
     downloaded: int
     error: str | None
+    backlog: int = 0  # missing clips left for later cycles
 
 
 def query_days(window_start: datetime, now: datetime) -> list[tuple[datetime, datetime]]:
@@ -72,17 +73,40 @@ def _fetch(client: CameraClient, clip: RemoteClip, data_dir: Path, ffmpeg: Path)
                      mp4_rel=mp4_rel, jpg_rel=jpg_rel)
 
 
+def _systemic(e: Exception) -> bool:
+    """Errors that would hit every clip (disk full, ffmpeg not runnable)."""
+    if isinstance(e, MediaError):
+        return isinstance(e.__cause__, OSError)
+    return isinstance(e, OSError)
+
+
+def _count_failure(index: ClipIndex, clip: RemoteClip, max_failures: int, err: str) -> None:
+    count = index.record_failure(clip.sd_path)
+    log.warning("clip %s failed (%d/%d): %s", clip.sd_path, count, max_failures, err)
+    if count >= max_failures:
+        index.add(LocalClip(sd_path=clip.sd_path, start=clip.start, end=clip.end,
+                            size_bytes=0, mp4_rel="", jpg_rel="", status="failed"))
+
+
 def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Path,
               now: datetime, backfill_days: int, *, full_scan: bool = False,
               max_per_cycle: int = 20, cap_bytes: int | None = None,
               max_failures: int = 3) -> SyncResult:
-    """Copy missing clips, newest first, at most max_per_cycle per call.
+    """Copy missing clips, newest first, at most max_per_cycle download attempts per call.
 
     The camera sends clips at real-time speed (~1 min per 1-min clip), so each call is
     bounded and always starts with the newest clips; older ones are caught up over later
-    cycles. Quick scans cover today and yesterday; full scans cover backfill_days.
+    cycles (the caller re-runs full scans while backlog > 0). Quick scans cover today and
+    yesterday; full scans cover backfill_days.
+
+    A failure only counts against a clip once it is shown to be clip-specific (a later
+    download in the same cycle succeeds, or it is the last attempt). Two failures in a row,
+    a disk error or a missing ffmpeg stop the cycle without counting anything, so a camera
+    drop or a broken setup never marks the backlog as failed.
     """
     data_dir = Path(data_dir)
+    if not Path(ffmpeg).exists():
+        return SyncResult(0, f"ffmpeg not found: {ffmpeg}")
     if full_scan:
         scan_start = now - timedelta(days=backfill_days)
     else:
@@ -96,28 +120,39 @@ def sync_once(client: CameraClient, index: ClipIndex, data_dir: Path, ffmpeg: Pa
     except CameraError as e:
         return SyncResult(0, str(e))
 
-    downloaded, errors = 0, []
-    for clip in reversed(select_new(list(remote.values()), index, now)):
-        if downloaded >= max_per_cycle:
+    candidates = list(reversed(select_new(list(remote.values()), index, now)))
+    downloaded = attempts = handled = 0
+    pending: tuple[RemoteClip, str] | None = None  # failed, verdict not known yet
+    error: str | None = None
+    stopped = False
+    for clip in candidates:
+        if attempts >= max_per_cycle:
             break
+        handled += 1
         if cap_bytes is not None and index.total_bytes() >= cap_bytes:
             kept = index.oldest_ok()
             if kept and clip.start < kept[0].start:
                 continue  # would be pruned right away
+        attempts += 1
         try:
             index.add(_fetch(client, clip, data_dir, ffmpeg))
             downloaded += 1
+            if pending:
+                _count_failure(index, pending[0], max_failures, pending[1])
+                pending = None
         except (CameraError, MediaError, OSError) as e:
-            count = index.record_failure(clip.sd_path)
-            log.warning("clip %s failed (%d/%d): %s", clip.sd_path, count, max_failures, e)
-            if count >= max_failures:
-                index.add(LocalClip(sd_path=clip.sd_path, start=clip.start, end=clip.end,
-                                    size_bytes=0, mp4_rel="", jpg_rel="", status="failed"))
-            else:
-                errors.append(f"{clip.sd_path}: {e}")
+            error = f"{clip.sd_path}: {e}"
+            if _systemic(e) or pending is not None:
+                log.warning("stopping this cycle: %s", e)
+                stopped = True
+                handled -= 1
+                break
+            pending = (clip, str(e))
+    if pending and not stopped:
+        _count_failure(index, pending[0], max_failures, pending[1])
     if downloaded:
         log.info("copied %d new clips", downloaded)
-    return SyncResult(downloaded, errors[0] if errors else None)
+    return SyncResult(downloaded, error, backlog=len(candidates) - handled)
 
 
 def _check_serial(client, cfg: Config) -> None:
@@ -174,3 +209,4 @@ def run_cycle(client_factory: Callable[[str], AbstractContextManager[CameraClien
         state.last_sync = now
         state.last_error = result.error
         state.last_downloaded = result.downloaded
+        state.backlog = result.backlog

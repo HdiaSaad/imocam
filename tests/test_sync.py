@@ -220,3 +220,68 @@ def test_run_cycle_wrong_serial_triggers_discovery(env):
     run_cycle(factory, idx, cfg, state, NOW, discover=lambda: "192.168.1.30",
               on_ip_change=lambda ip: None)
     assert state.camera_ip == "192.168.1.30" and idx.count_ok() == 1
+
+
+def test_camera_drop_midcycle_does_not_mark_backlog_failed(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (5, 4, 3, 2, 1)]
+    dead = {c.sd_path for c in clips[:4]}  # camera drops after the newest clip
+    for _ in range(4):
+        r = sync_once(FakeClient(clips, src, fail=dead), idx, d, FFMPEG, NOW, 30)
+        assert r.error
+    assert all(not idx.known(p) for p in dead)  # never given up on
+    assert idx.count_ok() == 1
+
+
+def test_isolated_bad_clip_is_counted_and_skipped(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (3, 2, 1)]
+    bad = clips[1].sd_path
+    for _ in range(3):
+        sync_once(FakeClient(clips, src, fail={bad}), idx, d, FFMPEG, NOW, 30)
+    assert idx.known(bad) and idx.count_ok() == 2
+
+
+def test_max_per_cycle_counts_attempts(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (4, 3, 2, 1)]
+    fake = FakeClient(clips, src, fail={clips[3].sd_path})
+    tried = []
+    real = fake.download
+    fake.download = lambda c, dest, timeout_s=None: (tried.append(c.sd_path), real(c, dest))
+    sync_once(fake, idx, d, FFMPEG, NOW, 30, max_per_cycle=2)
+    assert len(tried) == 2
+
+
+def test_missing_ffmpeg_stops_without_counting(env):
+    d, idx, src = env
+    c = rc(NOW - timedelta(hours=1))
+    r = sync_once(FakeClient([c], src), idx, d, d / "nope" / "ffmpeg.exe", NOW, 30)
+    assert r.error and "ffmpeg" in r.error and not idx.known(c.sd_path)
+    assert idx.record_failure(c.sd_path) == 1  # nothing was counted before
+
+
+def test_disk_error_is_systemic(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (2, 1)]
+
+    class Full(FakeClient):
+        def download(self, clip, dest, timeout_s=None):
+            raise OSError(28, "No space left on device")
+    r = sync_once(Full(clips, src), idx, d, FFMPEG, NOW, 30)
+    assert r.error and idx.record_failure(clips[1].sd_path) == 1
+
+
+def test_sync_reports_backlog(env):
+    d, idx, src = env
+    clips = [rc(NOW - timedelta(hours=h)) for h in (4, 3, 2, 1)]
+    r = sync_once(FakeClient(clips, src), idx, d, FFMPEG, NOW, 30, max_per_cycle=2)
+    assert r.downloaded == 2 and r.backlog == 2
+
+
+def test_run_cycle_exposes_backlog(env):
+    d, idx, src = env
+    state = ServiceState()
+    clips = [rc(NOW - timedelta(minutes=m)) for m in range(30, 30 + 25 * 2, 2)]
+    run_cycle(lambda ip: FakeClient(clips, src), idx, cfg_for(d), state, NOW)
+    assert state.backlog == 5 and state.snapshot()["backlog"] == 5

@@ -13,6 +13,7 @@ class ServiceState:
     last_sync: datetime | None = None
     last_error: str | None = None
     last_downloaded: int = 0
+    backlog: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def snapshot(self) -> dict:
@@ -23,4 +24,5 @@ class ServiceState:
                 "last_sync": self.last_sync.isoformat() if self.last_sync else None,
                 "last_error": self.last_error,
                 "last_downloaded": self.last_downloaded,
+                "backlog": self.backlog,
             }
