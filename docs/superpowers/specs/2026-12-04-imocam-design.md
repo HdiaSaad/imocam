@@ -170,10 +170,20 @@ Clip playback: `.mp4` H.265 served from disk. If the browser can't play HEVC, sh
   24/7 — the camera records regardless; imocam catches up when the PC starts.)
 - Log file with rotation. The service supervises go2rtc and restarts it on crash.
 
+### 7.9 Camera IP changes (owner request, 2026-12-04)
+
+The camera gets its IP by DHCP and may change it when it reboots. imocam must find it
+again by itself:
+- Config holds the last known IP and the camera **serial** (`9F0000000000000`).
+- When login fails, scan the camera's /24 subnet for hosts with TCP 37777 open, log in to
+  each, and accept only the one whose serial matches. Save the found IP to
+  `data/run/camera_ip.txt` (used before the config IP on next start), and restart
+  go2rtc with the new IP.
+- The owner may also set a DHCP reservation on the router (optional, recommended).
+
 ## 8. Constraints and risks
 
-- Camera IP is DHCP and already has two addresses; config-driven, owner may add a DHCP
-  reservation later.
+- Camera IP is DHCP and may change on reboot → auto-discovery by serial (§7.9).
 - The camera may limit concurrent sessions; IMOU app running at the same time could
   interfere. Test with IMOU closed and open.
 - `dhnetsdk.dll` from the IMOU install is a vendor binary; it might attempt outbound
