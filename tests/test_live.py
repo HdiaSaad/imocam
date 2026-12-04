@@ -25,3 +25,11 @@ def test_supervisor_missing_binary_does_not_start(tmp_path):
     sup.start()
     assert not sup.running
     sup.stop()
+
+
+def test_config_restricts_api_paths():
+    text = go2rtc_config(Config(camera_ip="192.168.1.12", password="pw"))
+    assert "allow_paths:" in text
+    allowed = re.findall(r'^\s+- "([^"]+)"', text, flags=re.M)
+    assert "/api/ws" in allowed and "/stream.html" in allowed
+    assert "/api/streams" not in allowed and "/api/config" not in allowed

@@ -85,3 +85,19 @@ def test_delete_clip(ctx):
 def test_delete_unknown_404(ctx):
     *_, app = ctx
     app.delete("/api/clips/999", status=404)
+
+
+def test_rejects_foreign_host_header(ctx):
+    *_, app = ctx
+    app.get("/api/status", headers={"Host": "evil.example:8765"}, status=403)
+    app.delete("/api/clips/1", headers={"Host": "evil.example"}, status=403)
+    app.get("/api/status", headers={"Host": "localhost:8765"}, status=200)
+    app.get("/api/status", headers={"Host": "127.0.0.1:8765"}, status=200)
+
+
+def test_delete_rejects_foreign_origin(ctx):
+    cfg, idx, state, app = ctx
+    cid = add(cfg, idx, 4, 10)
+    app.delete(f"/api/clips/{cid}", headers={"Origin": "https://evil.example"}, status=403)
+    assert idx.get(cid).status == "ok"
+    app.delete(f"/api/clips/{cid}", headers={"Origin": "http://127.0.0.1:8765"}, status=204)

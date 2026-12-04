@@ -11,13 +11,18 @@ from .config import Config, rtsp_url
 log = logging.getLogger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 WEBRTC_PORT = 8555
+# Only what go2rtc's stream.html player needs: blocks the stream-management API
+# (e.g. PUT /api/streams with exec: sources) from malicious pages / DNS rebinding.
+ALLOWED_PATHS = ("/stream.html", "/video-stream.js", "/video-rtc.js", "/api/ws")
 
 
 def go2rtc_config(cfg: Config) -> str:
     return (
         "api:\n"
         f'  listen: "127.0.0.1:{cfg.go2rtc_port}"\n'
-        "rtsp:\n"
+        "  allow_paths:\n"
+        + "".join(f'    - "{p}"\n' for p in ALLOWED_PATHS)
+        + "rtsp:\n"
         '  listen: ""\n'
         "webrtc:\n"
         f'  listen: "127.0.0.1:{WEBRTC_PORT}"\n'
