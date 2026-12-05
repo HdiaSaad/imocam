@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -16,6 +16,8 @@ from .control import ControlError
 from .index import ClipIndex
 from .live import QUALITIES, LiveBusy, LiveLimiter, stream_live
 from .retention import remove_files
+from .settings import Settings, SettingsError
+from .snapshot import SnapshotError, snapshot_name, take_snapshot
 from .state import ServiceState
 
 STATIC = Path(__file__).parent / "static"
@@ -42,13 +44,17 @@ PUBLIC_PATHS = ("/login", "/static/style.css")
 
 
 def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
-             verify_ip: Callable[[str], bool] | None = None, control=None) -> bottle.Bottle:
+             verify_ip: Callable[[str], bool] | None = None, control=None,
+             settings: Settings | None = None) -> bottle.Bottle:
     app = bottle.Bottle()
     data_dir = Path(cfg.data_dir).resolve()
     clips_root = data_dir / "clips"
     allowed_hosts = {"127.0.0.1", "localhost"} | ({cfg.lan_ip} if cfg.lan_ip else set())
     limiter = LiveLimiter()
     auth = WebAuth(data_dir, cfg.web_password) if cfg.lan_ip else None
+
+    def current() -> Config:
+        return settings.config() if settings else cfg
 
     def is_local() -> bool:
         return bottle.request.remote_addr in LOOPBACK
@@ -116,7 +122,7 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
     @app.get("/api/status")
     def status():
         return {**state.snapshot(), "disk_used": index.total_bytes(),
-                "disk_cap": int(cfg.disk_cap_gb * GB), "clip_count": index.count_ok()}
+                "disk_cap": int(current().disk_cap_gb * GB), "clip_count": index.count_ok()}
 
     @app.get("/live/<quality>.mp4")
     def live_view(quality):
@@ -135,6 +141,23 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         bottle.response.content_type = "video/mp4"
         bottle.response.set_header("Cache-Control", "no-store")
         return _Body(first, gen)
+
+    @app.get("/api/snapshot")
+    def snapshot():
+        snap_cfg = replace(cfg, camera_ip=state.camera_ip or cfg.camera_ip)
+        if verify_ip and not verify_ip(snap_cfg.camera_ip):
+            json_error(502, "caméra introuvable à son adresse")
+        try:
+            jpeg = take_snapshot(snap_cfg, limiter)
+        except LiveBusy:
+            json_error(503, "trop de directs ouverts, réessaie dans un instant")
+        except SnapshotError:
+            json_error(502, "la caméra n'a pas envoyé d'image")
+        bottle.response.content_type = "image/jpeg"
+        bottle.response.set_header("Cache-Control", "no-store")
+        bottle.response.set_header("Content-Disposition",
+                                   f'attachment; filename="{snapshot_name(datetime.now())}"')
+        return jpeg
 
     # -- camera controls (see control.py) -------------------------------------------
 
@@ -191,6 +214,32 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         enabled = body_field("enabled", lambda v: isinstance(v, bool))
         run(lambda: control.set_detection_light(enabled))
         return done()
+
+    # -- settings (see settings.py) ---------------------------------------------------
+
+    @app.get("/api/settings")
+    def get_settings():
+        if settings is None:
+            json_error(503, "réglages indisponibles")
+        return {"settings": settings.describe()}
+
+    @app.post("/api/settings")
+    def set_settings():
+        if settings is None:
+            json_error(503, "réglages indisponibles")
+        try:
+            body = bottle.request.json
+        except ValueError:
+            body = None
+        try:
+            settings.update(body)
+        except SettingsError as e:
+            json_error(400, str(e))
+        return done()
+
+    @app.get("/api/sdcard")
+    def sdcard():
+        return run(control.sd_card)
 
     @app.get("/api/clips")
     def clips():

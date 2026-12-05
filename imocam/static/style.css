@@ -92,7 +92,24 @@ button:disabled, .check input:disabled { opacity: .5; cursor: default; }
 .player-frame video { max-height: 72vh; }
 .spacer { flex: 1; }
 
+/* settings tab */
+.settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px;
+            align-items: start; }
+.fields { display: grid; gap: 16px; }
+.field { display: grid; gap: 6px; }
+.field small { color: var(--muted); }
+.field-input { display: flex; gap: 8px; align-items: center; }
+.field input { width: 120px; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+               border-radius: 6px; padding: 7px 10px; font: inherit; }
+.unit { color: var(--muted); }
+.form-foot { display: flex; gap: 12px; align-items: center; margin-top: 8px; }
+.info { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; }
+.info dt { color: var(--muted); }
+.info dd { margin: 0; }
+#snap-msg { margin: 8px 0 0; }
+
 @media (max-width: 800px) {
+  .settings { grid-template-columns: 1fr; }
   header { flex-wrap: wrap; gap: 10px 16px; padding: 10px 14px; }
   main { padding: 12px; }
   .live { grid-template-columns: 1fr; }

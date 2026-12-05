@@ -38,3 +38,28 @@ def test_make_control_refuses_wrong_mac(tmp_path, monkeypatch):
     with pytest.raises(ControlError):
         ctl.light_state()
     assert built == []  # the password never left
+
+
+def test_sync_loop_reads_settings_each_cycle(tmp_path, monkeypatch):
+    import threading
+    import imocam.__main__ as m
+    from imocam.config import Config
+    from imocam.settings import Settings
+    from imocam.state import ServiceState
+    settings = Settings(Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path))
+    stop, seen, waits = threading.Event(), [], []
+
+    def fake_cycle(factory, index, cfg, state, now, **kw):
+        seen.append(cfg.disk_cap_gb)
+        if len(seen) == 1:
+            settings.update({"disk_cap_gb": 33, "poll_seconds": 45})
+    monkeypatch.setattr(m, "run_cycle", fake_cycle)
+
+    class Stop:
+        def is_set(self):
+            return len(seen) >= 2
+
+        def wait(self, s):
+            waits.append(s)
+    m.sync_loop(settings, None, ServiceState(), Stop())
+    assert seen == [10, 33] and waits == [45, 45]

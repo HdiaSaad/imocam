@@ -17,6 +17,7 @@ from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
 from .instance import acquire_instance_lock
 from .logsetup import setup_logging
+from .settings import Settings
 from .state import ServiceState
 from .sync import run_cycle
 from .web import make_app
@@ -30,7 +31,11 @@ def needs_full_scan(last_full: datetime | None, now: datetime, backlog: int = 0)
     return last_full is None or backlog > 0 or now - last_full >= FULL_SCAN_EVERY
 
 
-def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event) -> None:
+def sync_loop(settings: Settings, index: ClipIndex, state: ServiceState,
+              stop: threading.Event) -> None:
+    """Settings changed in the page apply from the next cycle."""
+    cfg = settings.config()
+
     def factory(ip: str):
         return DahuaClient(cfg.sdk_dir, ip, cfg.camera_port, cfg.username, cfg.password)
 
@@ -46,6 +51,7 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
                            cfg.camera_serial, read_serial, mac=cfg.camera_mac)
     last_full = None
     while not stop.is_set():
+        cfg = settings.config()
         now = datetime.now()
         full = needs_full_scan(last_full, now, state.backlog)
         try:
@@ -56,7 +62,7 @@ def sync_loop(cfg, index: ClipIndex, state: ServiceState, stop: threading.Event)
                 last_full = now
         except Exception:  # keep the loop alive whatever happens
             log.exception("sync cycle crashed")
-        stop.wait(cfg.poll_seconds)
+        stop.wait(settings.config().poll_seconds)  # a change applies at once
 
 
 def listen_addresses(cfg) -> str:
@@ -98,11 +104,12 @@ def main(argv: list[str] | None = None) -> int:
     index = ClipIndex(Path(cfg.data_dir) / "imocam.db")
     state = ServiceState(camera_ip=load_saved_ip(cfg.data_dir) or cfg.camera_ip)
     stop = threading.Event()
-    threading.Thread(target=sync_loop, args=(cfg, index, state, stop), name="sync",
+    settings = Settings(cfg)
+    threading.Thread(target=sync_loop, args=(settings, index, state, stop), name="sync",
                      daemon=True).start()
     app = make_app(cfg, index, state,
                    verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port),
-                   control=make_control(cfg, state))
+                   control=make_control(cfg, state), settings=settings)
     listen = listen_addresses(cfg)
     log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
     try:

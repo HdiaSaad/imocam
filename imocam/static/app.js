@@ -43,7 +43,7 @@ async function refreshStatus() {
 }
 
 // ---- tabs -----------------------------------------------------------------------
-const TABS = ["direct", "enregistrements"];
+const TABS = ["direct", "enregistrements", "parametres"];
 const tab = () => (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "direct");
 function showTab() {
   const t = tab();
@@ -52,7 +52,8 @@ function showTab() {
   if (t !== "direct") stopMove();
   showLive();
   if (t === "direct") refreshLight();
-  else loadDay();
+  else if (t === "enregistrements") loadDay();
+  else loadSettings();
 }
 window.addEventListener("hashchange", showTab);
 
@@ -211,6 +212,37 @@ $("stop").addEventListener("click", () => {
   liveWanted = false;
   document.querySelectorAll(".live-controls [data-src]").forEach((x) => x.classList.remove("on"));
   showLive();
+});
+
+// ---- screenshot: a fresh HD picture from the camera, downloaded to this device ----
+$("snap").addEventListener("click", async () => {
+  const btn = $("snap");
+  btn.disabled = true;
+  btn.textContent = "📷 Capture…";
+  $("snap-msg").hidden = true;
+  try {
+    const r = await api("/api/snapshot");
+    if (!r.ok) {
+      let msg = "capture impossible";
+      try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+      throw new Error(msg);
+    }
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name ? name[1] : "imocam.jpg";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) {
+    $("snap-msg").textContent = `Capture : ${e.message}`;
+    $("snap-msg").hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📷 Capture";
+  }
 });
 
 // ---- camera controls ------------------------------------------------------------
@@ -459,6 +491,79 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) stopMove();
   showLive();
 });
+
+// ---- settings tab: the form is built from what the server offers ------------------
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+let settingsShown = [];
+async function loadSettings() {
+  try {
+    const r = await api("/api/settings");
+    if (!r.ok) throw new Error();
+    settingsShown = (await r.json()).settings;
+    $("settings-fields").innerHTML = settingsShown.map((s) => `
+      <label class="field">
+        <span>${esc(s.label)}</span>
+        <span class="field-input">
+          <input type="number" name="${esc(s.key)}" value="${s.value}" min="${s.min}" max="${s.max}"
+                 step="${s.integer ? 1 : "any"}" required>
+          <span class="unit">${esc(s.unit)}</span>
+        </span>
+        <small>${esc(s.help)} Par défaut : ${s.default} ${esc(s.unit)}.</small>
+      </label>`).join("");
+    $("settings-msg").textContent = "";
+  } catch {
+    $("settings-fields").innerHTML = "";
+    $("settings-msg").textContent = "Réglages indisponibles.";
+  }
+  loadInfo();
+}
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const changes = {};
+  for (const s of settingsShown) {
+    const v = Number($("settings-form").elements[s.key].value);
+    if (v !== s.value) changes[s.key] = v;
+  }
+  if (!Object.keys(changes).length) { $("settings-msg").textContent = "Rien à changer."; return; }
+  $("settings-save").disabled = true;
+  try {
+    const r = await postJson("/api/settings", changes);
+    if (!r.ok) {
+      let msg = "refusé";
+      try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+      $("settings-msg").textContent = msg;
+      return;
+    }
+    await loadSettings();
+    $("settings-msg").textContent = "Enregistré ✓";
+    refreshStatus();
+  } finally {
+    $("settings-save").disabled = false;
+  }
+});
+
+async function loadInfo() {
+  const rows = [];
+  try {
+    const s = await (await api("/api/status")).json();
+    rows.push(["Caméra", `${s.camera_online ? "en ligne" : "hors ligne"} · ${s.camera_ip || "—"}`]);
+    rows.push(["Clips sur ce PC", `${s.clip_count} · ${size(s.disk_used)} sur ${size(s.disk_cap)}`]);
+    rows.push(["Dernière synchro", ago(s.last_sync) + (s.backlog ? ` · ${s.backlog} anciens clips à copier` : "")]);
+  } catch { rows.push(["imocam", "injoignable"]); }
+  rows.push(["Carte SD de la caméra", "…"]);
+  const show = () => {
+    $("info").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  };
+  show();
+  try {
+    const r = await api("/api/sdcard");
+    if (!r.ok) throw new Error();
+    const sd = await r.json();
+    rows[rows.length - 1][1] = !sd.present ? "absente"
+      : `${size(sd.used)} utilisés sur ${size(sd.total)}${sd.ok ? "" : " · ERREUR"}`;
+  } catch { rows[rows.length - 1][1] = "illisible (caméra injoignable)"; }
+  show();
+}
 
 $("day").value = isoDay(new Date());
 refreshStatus();

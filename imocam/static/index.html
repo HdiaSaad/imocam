@@ -12,6 +12,7 @@
   <nav class="tabs">
     <a href="#direct" data-tab="direct">Direct</a>
     <a href="#enregistrements" data-tab="enregistrements">Enregistrements</a>
+    <a href="#parametres" data-tab="parametres">Paramètres</a>
   </nav>
   <div id="status" class="status">
     <span id="cam"><i class="dot"></i>caméra</span>
@@ -34,7 +35,10 @@
         <button data-src="sub" class="on">Léger</button>
         <button data-src="main">HD</button>
         <button id="stop">Arrêter le direct</button>
+        <span class="spacer"></span>
+        <button id="snap" title="Télécharge une image HD de la caméra">📷 Capture</button>
       </div>
+      <p id="snap-msg" class="err" hidden></p>
     </div>
 
     <aside class="panel">
@@ -73,6 +77,21 @@
     </div>
     <div id="grid" class="grid"></div>
     <p id="empty" class="empty" hidden>Aucun clip ce jour-là.</p>
+  </section>
+
+  <section id="tab-parametres" class="settings" hidden>
+    <form id="settings-form" class="panel">
+      <h2>Enregistrements</h2>
+      <div id="settings-fields" class="fields"></div>
+      <div class="form-foot">
+        <button type="submit" id="settings-save">Enregistrer</button>
+        <span id="settings-msg" class="hint"></span>
+      </div>
+    </form>
+    <div class="panel">
+      <h2>Informations</h2>
+      <dl id="info" class="info"></dl>
+    </div>
   </section>
 </main>
 

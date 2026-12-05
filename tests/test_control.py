@@ -316,3 +316,31 @@ def test_light_off_when_already_off_without_file_changes_nothing(tmp_path):
     ctl, _ = make(tmp_path, cam)
     ctl.light_off()
     assert cam.sets == [] and cam.configs["LightingScheme"][0]["LightingMode"] == "InfraredMode"
+
+
+# --- SD card (read only) -----------------------------------------------------------
+
+class SdCam(FakeCam):
+    def __init__(self, info):
+        super().__init__()
+        self.info = info
+
+    def query_info(self, method):
+        assert method == "storage.getDeviceAllInfo"
+        return self.info
+
+
+def test_sd_card_reports_size_and_state(tmp_path):
+    info = {"info": [{"Name": "/dev/mmc0", "State": "Success", "Detail": [
+        {"Path": "/mnt/sd", "TotalBytes": 15544451072, "UsedBytes": 4654891008, "IsError": False}]}]}
+    ctl, cam = make(tmp_path, SdCam(info))
+    assert ctl.sd_card() == {"present": True, "ok": True, "total": 15544451072, "used": 4654891008}
+    assert cam.sets == []
+
+
+def test_sd_card_missing_or_faulty(tmp_path):
+    ctl, _ = make(tmp_path, SdCam({"info": []}))
+    assert ctl.sd_card() == {"present": False, "ok": False, "total": 0, "used": 0}
+    bad = {"info": [{"State": "Error", "Detail": [{"TotalBytes": 10, "UsedBytes": 1, "IsError": True}]}]}
+    ctl, _ = make(tmp_path, SdCam(bad))
+    assert ctl.sd_card()["ok"] is False

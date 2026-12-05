@@ -220,6 +220,19 @@ class CameraControl:
                     log.exception("watchdog")
         threading.Thread(target=loop, name="ptz-watchdog", daemon=True).start()
 
+    def sd_card(self) -> dict:
+        """Size and health of the camera's SD card (read only)."""
+        def read(c):
+            cards = c.query_info("storage.getDeviceAllInfo").get("info") or []
+            parts = [p for card in cards for p in card.get("Detail") or []]
+            if not parts:
+                return {"present": False, "ok": False, "total": 0, "used": 0}
+            ok = all(card.get("State") == "Success" for card in cards) and                 not any(p.get("IsError") for p in parts)
+            return {"present": True, "ok": ok,
+                    "total": sum(int(p.get("TotalBytes", 0)) for p in parts),
+                    "used": sum(int(p.get("UsedBytes", 0)) for p in parts)}
+        return self._call(read)
+
     def set_detection_light(self, enabled: bool) -> None:
         def toggle(c):
             md = c.get_config("MotionDetect")
