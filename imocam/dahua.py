@@ -1,11 +1,14 @@
-"""Read-only client for the camera's SD card through Dahua's dhnetsdk.dll (port 37777).
+"""Client for the camera through Dahua's dhnetsdk.dll (port 37777).
 
-Only these SDK calls are used: Init, LoginEx2, QueryRecordFile, DownloadByRecordFile,
-GetDownloadPos, StopDownload, Logout, Cleanup, GetLastError. Nothing is written to the camera.
+SD card (read only): QueryRecordFile, DownloadByRecordFile, GetDownloadPos, StopDownload.
+Controls: DHPTZControlEx2 (moves), GetNewDevConfig / QueryNewSystemInfo (read) and
+SetNewDevConfig, which imocam only uses for LightingScheme, Lighting_V2 and
+MotionDetect's LightingLink.Enable (see control.py).
 """
 from __future__ import annotations
 
 import ctypes as C
+import json
 import logging
 import os
 import threading
@@ -53,6 +56,17 @@ def record_to_clip(r: NET_RECORDFILE_INFO) -> RemoteClip:
     return RemoteClip(sd_path=r.filename.decode("utf-8", errors="replace"),
                       start=from_net_time(r.starttime), end=from_net_time(r.endtime),
                       size_kb=int(r.size), rec_type=int(r.nRecordFileType))
+
+
+def parse_reply(text: str) -> dict:
+    """`params` of a camera JSON reply {"result": true, "params": ...}."""
+    try:
+        j = json.loads(text)
+    except ValueError as e:
+        raise CameraError(f"bad camera reply: {text[:80]!r}") from e
+    if not isinstance(j, dict) or not j.get("result"):
+        raise CameraError(f"camera refused: {str(j.get('error') if isinstance(j, dict) else j)[:120]}")
+    return j.get("params") or {}
 
 
 def download_timeout(clip: RemoteClip) -> float:
@@ -138,6 +152,13 @@ def _load_sdk(sdk_dir: Path):
             LLONG, C.POINTER(NET_RECORDFILE_INFO), C.c_char_p, C.c_void_p, C.c_longlong]
         sdk.CLIENT_GetDownloadPos.argtypes = [LLONG, C.POINTER(C.c_int), C.POINTER(C.c_int)]
         sdk.CLIENT_StopDownload.argtypes = [LLONG]
+        cfg_args = [LLONG, C.c_char_p, C.c_int, C.c_char_p, C.c_uint, C.POINTER(C.c_int), C.c_int]
+        sdk.CLIENT_GetNewDevConfig.argtypes = cfg_args
+        sdk.CLIENT_QueryNewSystemInfo.argtypes = cfg_args
+        sdk.CLIENT_SetNewDevConfig.argtypes = [LLONG, C.c_char_p, C.c_int, C.c_char_p, C.c_uint,
+                                               C.POINTER(C.c_int), C.POINTER(C.c_int), C.c_int]
+        sdk.CLIENT_DHPTZControlEx2.argtypes = [LLONG, C.c_int, C.c_uint, C.c_long, C.c_long,
+                                               C.c_long, C.c_int, C.c_void_p]
         if not sdk.CLIENT_Init(_on_disconnect, 0):
             raise CameraError("CLIENT_Init failed")
         _sdk = sdk
@@ -197,6 +218,34 @@ class DahuaClient:
             self._records[c.sd_path] = kept
             clips.append(c)
         return clips
+
+    def close(self) -> None:
+        self.__exit__(None, None, None)
+
+    def ptz(self, command: int, speed: int, stop: bool) -> None:
+        if not _sdk.CLIENT_DHPTZControlEx2(self._login, 0, command, 0, speed, 0,
+                                           1 if stop else 0, None):
+            raise CameraError(f"ptz command failed (sdk=0x{_sdk.CLIENT_GetLastError():x})")
+
+    def _json_call(self, fn, name: str) -> dict:
+        buf = C.create_string_buffer(512 * 1024)
+        err = C.c_int(0)
+        if not fn(self._login, name.encode(), 0, buf, len(buf), C.byref(err), 5000):
+            raise CameraError(f"{name}: read failed (sdk=0x{_sdk.CLIENT_GetLastError():x})")
+        return parse_reply(buf.value.decode("utf-8", errors="replace"))
+
+    def get_config(self, name: str):
+        return self._json_call(_sdk.CLIENT_GetNewDevConfig, name)["table"]
+
+    def query_info(self, method: str) -> dict:
+        return self._json_call(_sdk.CLIENT_QueryNewSystemInfo, method)
+
+    def set_config(self, name: str, table) -> None:
+        data = json.dumps(table).encode()
+        err, restart = C.c_int(0), C.c_int(0)
+        if not _sdk.CLIENT_SetNewDevConfig(self._login, name.encode(), 0, data, len(data),
+                                           C.byref(err), C.byref(restart), 5000):
+            raise CameraError(f"{name}: write failed (sdk=0x{_sdk.CLIENT_GetLastError():x})")
 
     def download(self, clip: RemoteClip, dest: Path, timeout_s: float | None = None) -> None:
         rec = self._records.get(clip.sd_path)

@@ -96,3 +96,16 @@ def test_query_splits_full_windows():
     from imocam.dahua import split_query
     got = split_query(fetch, t0, t0 + timedelta(minutes=20), capacity=4)
     assert sorted(c.sd_path for c in got) == sorted(c.sd_path for c in clips)
+
+
+def test_parse_reply_ok():
+    from imocam.dahua import parse_reply
+    assert parse_reply('{"result":true,"params":{"table":[1]}}') == {"table": [1]}
+
+
+def test_parse_reply_errors():
+    from imocam.dahua import parse_reply
+    with pytest.raises(CameraError):
+        parse_reply('{"result":false,"error":"x"}')
+    with pytest.raises(CameraError):
+        parse_reply("not json")
