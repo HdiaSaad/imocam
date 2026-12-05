@@ -22,6 +22,9 @@ log = logging.getLogger(__name__)
 ON_SCHEME = "WhiteMode"
 FALLBACK_SCHEME = "AIMode"   # the camera's settings before imocam touched them
 FALLBACK_WHITE = "Auto"
+DIRECTIONS = {"up": 0, "down": 1, "left": 2, "right": 3}
+SPEED = 3          # 1-8; the camera coasts ~0.3 s after stop, so keep it moderate
+DEADMAN_S = 1.5    # stop a move the page has not confirmed for this long
 
 
 class ControlError(Exception):
@@ -53,6 +56,8 @@ class CameraControl:
         self._lock = threading.RLock()
         self._clock = clock
         self._restore_file = Path(data_dir) / "run" / "light_restore.json"
+        self._moving: str | None = None
+        self._confirmed = 0.0
 
     # -- connection ---------------------------------------------------------------
 
@@ -118,6 +123,50 @@ class CameraControl:
             self._restore_file.unlink(missing_ok=True)
             log.info("floodlight off (previous lighting restored)")
         self._call(off)
+
+    # -- moves --------------------------------------------------------------------
+
+    def move(self, direction: str | None) -> None:
+        """Start (or confirm) a move; None stops. The page confirms every 500 ms while
+        the button is held; without confirmation the watchdog stops the camera."""
+        if direction is not None and direction not in DIRECTIONS:
+            raise ValueError(f"unknown direction {direction!r}")
+        with self._lock:
+            if direction == self._moving:
+                self._confirmed = self._clock()
+                return
+            self._stop_locked()
+            if direction is None:
+                return
+            code = DIRECTIONS[direction]
+            self._call(lambda c: c.ptz(code, SPEED, False))
+            self._moving, self._confirmed = direction, self._clock()
+
+    def _stop_locked(self) -> None:
+        if self._moving is None:
+            return
+        code = DIRECTIONS[self._moving]
+        self._moving = None  # even if the stop fails: the next tick must not retry forever
+        self._call(lambda c: c.ptz(code, SPEED, True))
+
+    def watchdog_tick(self) -> None:
+        with self._lock:
+            if self._moving and self._clock() - self._confirmed >= DEADMAN_S:
+                log.info("move not confirmed by the page: stopping the camera")
+                try:
+                    self._stop_locked()
+                except ControlError:
+                    pass
+
+    def start_watchdog(self) -> None:
+        def loop():
+            while True:
+                time.sleep(0.25)
+                try:
+                    self.watchdog_tick()
+                except Exception:  # keep the watchdog alive whatever happens
+                    log.exception("watchdog")
+        threading.Thread(target=loop, name="ptz-watchdog", daemon=True).start()
 
     def set_detection_light(self, enabled: bool) -> None:
         def toggle(c):

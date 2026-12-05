@@ -159,3 +159,56 @@ def test_reconnects_once_then_errors(tmp_path):
     ctl2 = CameraControl(always_down, tmp_path, clock=Clock())
     with pytest.raises(ControlError):
         ctl2.light_state()
+
+
+# --- moves -----------------------------------------------------------------------
+
+def test_move_starts_once_and_confirms(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.move("left")
+    ctl.move("left")
+    assert cam.ptz_calls == [(2, 3, False)]
+
+
+def test_new_direction_stops_previous(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.move("left")
+    ctl.move("up")
+    assert cam.ptz_calls == [(2, 3, False), (2, 3, True), (0, 3, False)]
+
+
+def test_stop(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.move("left")
+    ctl.move(None)
+    ctl.move(None)
+    assert cam.ptz_calls == [(2, 3, False), (2, 3, True)]
+
+
+def test_deadman_stops_after_1_5s(tmp_path):
+    clock = Clock()
+    ctl, cam = make(tmp_path, clock=clock)
+    ctl.move("right")
+    clock.t = 1.0
+    ctl.move("right")  # confirmation from the page
+    clock.t = 2.4
+    ctl.watchdog_tick()
+    assert cam.ptz_calls == [(3, 3, False)]
+    clock.t = 2.6
+    ctl.watchdog_tick()
+    assert cam.ptz_calls == [(3, 3, False), (3, 3, True)]
+    ctl.watchdog_tick()
+    assert len(cam.ptz_calls) == 2
+
+
+def test_unknown_direction(tmp_path):
+    ctl, _ = make(tmp_path)
+    with pytest.raises(ValueError):
+        ctl.move("diagonal")
+
+
+def test_failed_start_does_not_leave_a_move_pending(tmp_path):
+    ctl = CameraControl(lambda: (_ for _ in ()).throw(CameraError("down")), tmp_path, clock=Clock())
+    with pytest.raises(ControlError):
+        ctl.move("left")
+    ctl.watchdog_tick()  # nothing to stop, no exception
