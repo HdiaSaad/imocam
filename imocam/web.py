@@ -12,6 +12,7 @@ import bottle
 
 from .auth import COOKIE, SESSION_DAYS, WebAuth
 from .config import Config
+from .control import ControlError
 from .index import ClipIndex
 from .live import QUALITIES, LiveBusy, LiveLimiter, stream_live
 from .retention import remove_files
@@ -41,7 +42,7 @@ PUBLIC_PATHS = ("/login", "/static/style.css")
 
 
 def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
-             verify_ip: Callable[[str], bool] | None = None) -> bottle.Bottle:
+             verify_ip: Callable[[str], bool] | None = None, control=None) -> bottle.Bottle:
     app = bottle.Bottle()
     data_dir = Path(cfg.data_dir).resolve()
     clips_root = data_dir / "clips"
@@ -129,6 +130,55 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         bottle.response.content_type = "video/mp4"
         bottle.response.set_header("Cache-Control", "no-store")
         return _Body(first, gen)
+
+    # -- camera controls (see control.py) -------------------------------------------
+
+    def json_error(status: int, message: str):
+        raise bottle.HTTPResponse(json.dumps({"error": message}), status=status,
+                                  headers={"Content-Type": "application/json"})
+
+    def body_field(name: str, check: Callable[[object], bool]):
+        try:
+            body = bottle.request.json
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or name not in body or not check(body[name]):
+            json_error(400, f"invalid {name}")
+        return body[name]
+
+    def run(action):
+        if control is None:
+            json_error(503, "commandes de la caméra indisponibles")
+        try:
+            return action()
+        except ControlError as e:
+            json_error(502, str(e))
+
+    def done():
+        bottle.response.status = 204
+        return ""
+
+    @app.post("/api/ptz")
+    def ptz():
+        direction = body_field("direction", lambda v: v is None or v in ("up", "down", "left", "right"))
+        run(lambda: control.move(direction))
+        return done()
+
+    @app.get("/api/light")
+    def light_state():
+        return run(lambda: control.light_state())
+
+    @app.post("/api/light")
+    def light():
+        on = body_field("on", lambda v: isinstance(v, bool))
+        run(lambda: control.light_on() if on else control.light_off())
+        return done()
+
+    @app.post("/api/light/detection")
+    def detection():
+        enabled = body_field("enabled", lambda v: isinstance(v, bool))
+        run(lambda: control.set_detection_light(enabled))
+        return done()
 
     @app.get("/api/clips")
     def clips():
