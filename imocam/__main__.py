@@ -11,6 +11,7 @@ from pathlib import Path
 import waitress
 
 from .config import ConfigError, load_config
+from .control import CameraControl
 from .dahua import CameraError, DahuaClient
 from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
@@ -65,6 +66,20 @@ def listen_addresses(cfg) -> str:
     return " ".join(addrs)
 
 
+def make_control(cfg, state: ServiceState, watchdog: bool = True) -> CameraControl:
+    """Controls use their own login, to the camera's current IP, after the MAC check."""
+    def open_client():
+        ip = state.camera_ip or cfg.camera_ip
+        if not ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port):
+            raise CameraError(f"device at {ip} is not the camera (MAC mismatch)")
+        client = DahuaClient(cfg.sdk_dir, ip, cfg.camera_port, cfg.username, cfg.password)
+        return client.__enter__()
+    control = CameraControl(open_client, cfg.data_dir)
+    if watchdog:
+        control.start_watchdog()
+    return control
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="imocam")
     ap.add_argument("--config", default="config.toml")
@@ -86,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     threading.Thread(target=sync_loop, args=(cfg, index, state, stop), name="sync",
                      daemon=True).start()
     app = make_app(cfg, index, state,
-                   verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port))
+                   verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port),
+                   control=make_control(cfg, state))
     listen = listen_addresses(cfg)
     log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
     try:
