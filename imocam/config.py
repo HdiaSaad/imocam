@@ -30,6 +30,7 @@ class Config:
     sdk_dir: Path = Path("sdk")
     lan_ip: str = ""         # this PC's fixed LAN IP: also serve the UI there
     web_password: str = ""   # required when lan_ip is set (LAN viewers must log in)
+    notify_on_detection: bool = False  # Windows notification on this PC per detection
 
 
 _CAMERA_KEYS = {"ip": "camera_ip", "username": "username", "password": "password",

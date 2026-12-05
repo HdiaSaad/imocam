@@ -344,3 +344,16 @@ def test_sd_card_missing_or_faulty(tmp_path):
     bad = {"info": [{"State": "Error", "Detail": [{"TotalBytes": 10, "UsedBytes": 1, "IsError": True}]}]}
     ctl, _ = make(tmp_path, SdCam(bad))
     assert ctl.sd_card()["ok"] is False
+
+
+def test_recent_clips_lists_without_writing(tmp_path):
+    from datetime import datetime
+    calls = []
+
+    class Q(FakeCam):
+        def query(self, start, end):
+            calls.append((start, end))
+            return ["clip"]
+    ctl, cam = make(tmp_path, Q())
+    a, b = datetime(2026, 12, 5, 2), datetime(2026, 12, 5, 3)
+    assert ctl.recent_clips(a, b) == ["clip"] and calls == [(a, b)] and cam.sets == []

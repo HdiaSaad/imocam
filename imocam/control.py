@@ -220,6 +220,10 @@ class CameraControl:
                     log.exception("watchdog")
         threading.Thread(target=loop, name="ptz-watchdog", daemon=True).start()
 
+    def recent_clips(self, start, end) -> list:
+        """Recordings listed on the SD card between start and end (read only)."""
+        return self._call(lambda c: c.query(start, end))
+
     def sd_card(self) -> dict:
         """Size and health of the camera's SD card (read only)."""
         def read(c):

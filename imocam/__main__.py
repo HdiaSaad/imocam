@@ -17,6 +17,7 @@ from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
 from .instance import acquire_instance_lock
 from .logsetup import setup_logging
+from .notify import DetectionWatcher, detection_toast
 from .settings import Settings
 from .state import ServiceState
 from .sync import run_cycle
@@ -107,9 +108,12 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(cfg)
     threading.Thread(target=sync_loop, args=(settings, index, state, stop), name="sync",
                      daemon=True).start()
+    control = make_control(cfg, state)
+    DetectionWatcher(control.recent_clips, lambda clip: detection_toast(clip, cfg.web_port),
+                     lambda: settings.config().notify_on_detection).start()
     app = make_app(cfg, index, state,
                    verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port),
-                   control=make_control(cfg, state), settings=settings)
+                   control=control, settings=settings)
     listen = listen_addresses(cfg)
     log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
     try:

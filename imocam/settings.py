@@ -26,9 +26,9 @@ class SettingsError(Exception):
 class Spec:
     label: str
     unit: str
-    kind: type          # int or float
-    minimum: float
-    maximum: float
+    kind: type          # int, float or bool
+    minimum: float = 0
+    maximum: float = 0
     help: str = ""
 
 
@@ -37,6 +37,9 @@ SPECS: dict[str, Spec] = {
                         "Au-delà, les clips les plus anciens sont supprimés de ce PC."),
     "poll_seconds": Spec("Vérifier les nouveaux clips toutes les", "secondes", int, 30, 3600,
                          "Plus court = clips visibles plus vite, un peu plus de travail pour la caméra."),
+    "notify_on_detection": Spec("Notification sur ce PC à chaque détection", "", bool,
+                                help="Une notification Windows environ une minute après chaque "
+                                     "mouvement détecté. Rien ne sort de chez toi."),
 }
 
 
@@ -44,6 +47,10 @@ def _check(key: str, value) -> float | int:
     spec = SPECS.get(key)
     if spec is None:
         raise SettingsError(f"réglage inconnu : {key}")
+    if spec.kind is bool:
+        if not isinstance(value, bool):
+            raise SettingsError(f"{spec.label} : oui ou non attendu")
+        return value
     ok_type = (isinstance(value, (int, float)) if spec.kind is float else isinstance(value, int))
     if isinstance(value, bool) or not ok_type:
         raise SettingsError(f"{spec.label} : nombre {'entier ' if spec.kind is int else ''}attendu")
@@ -79,7 +86,7 @@ class Settings:
     def describe(self) -> list[dict]:
         cfg = self.config()
         return [{"key": k, "label": s.label, "unit": s.unit, "help": s.help,
-                 "integer": s.kind is int, "min": s.minimum, "max": s.maximum,
+                 "kind": s.kind.__name__, "integer": s.kind is int, "min": s.minimum, "max": s.maximum,
                  "value": getattr(cfg, k), "default": getattr(self._base, k)}
                 for k, s in SPECS.items()]
 

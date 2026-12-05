@@ -21,7 +21,7 @@ def test_defaults_come_from_config(tmp_path):
     s = Settings(base(tmp_path))
     assert s.config().disk_cap_gb == 10 and s.config().poll_seconds == 90
     keys = [d["key"] for d in s.describe()]
-    assert keys == ["disk_cap_gb", "poll_seconds"]
+    assert keys == ["disk_cap_gb", "poll_seconds", "notify_on_detection"]
     assert s.describe()[0]["value"] == 10 and s.describe()[0]["default"] == 10
 
 
@@ -63,7 +63,7 @@ def app_for(tmp_path):
 def test_settings_api_roundtrip(tmp_path):
     settings, app = app_for(tmp_path)
     got = app.get("/api/settings").json
-    assert [d["key"] for d in got["settings"]] == ["disk_cap_gb", "poll_seconds"]
+    assert [d["key"] for d in got["settings"]][:2] == ["disk_cap_gb", "poll_seconds"]
     app.post_json("/api/settings", {"disk_cap_gb": 40}, headers=ORIGIN, status=204)
     assert settings.config().disk_cap_gb == 40
     assert app.get("/api/status").json["disk_cap"] == 40 * 1024 ** 3
@@ -77,3 +77,13 @@ def test_settings_api_rejects_bad_values(tmp_path):
     app.post_json("/api/settings", {"disk_cap_gb": 40}, headers={"Origin": "http://evil.example"},
                   status=403)
     assert settings.config().disk_cap_gb == 10
+
+
+def test_on_off_setting(tmp_path):
+    s = Settings(base(tmp_path))
+    d = {x["key"]: x for x in s.describe()}
+    assert d["notify_on_detection"]["kind"] == "bool" and d["notify_on_detection"]["value"] is False
+    s.update({"notify_on_detection": True})
+    assert Settings(base(tmp_path)).config().notify_on_detection is True
+    with pytest.raises(SettingsError):
+        s.update({"notify_on_detection": 1})

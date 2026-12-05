@@ -51,7 +51,7 @@ function showTab() {
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
   if (t !== "direct") stopMove();
   showLive();
-  if (t === "direct") refreshLight();
+  if (t === "direct") { refreshLight(); refreshNotify(); }
   else if (t === "enregistrements") loadDay();
   else loadSettings();
 }
@@ -518,7 +518,11 @@ async function loadSettings() {
     const r = await api("/api/settings");
     if (!r.ok) throw new Error();
     settingsShown = (await r.json()).settings;
-    $("settings-fields").innerHTML = settingsShown.map((s) => `
+    $("settings-fields").innerHTML = settingsShown.map((s) => s.kind === "bool" ? `
+      <label class="field">
+        <span class="check"><input type="checkbox" name="${esc(s.key)}" ${s.value ? "checked" : ""}> ${esc(s.label)}</span>
+        <small>${esc(s.help)}</small>
+      </label>` : `
       <label class="field">
         <span>${esc(s.label)}</span>
         <span class="field-input">
@@ -539,7 +543,8 @@ $("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const changes = {};
   for (const s of settingsShown) {
-    const v = Number($("settings-form").elements[s.key].value);
+    const el = $("settings-form").elements[s.key];
+    const v = s.kind === "bool" ? el.checked : Number(el.value);
     if (v !== s.value) changes[s.key] = v;
   }
   if (!Object.keys(changes).length) { $("settings-msg").textContent = "Rien à changer."; return; }
@@ -583,6 +588,26 @@ async function loadInfo() {
   } catch { rows[rows.length - 1][1] = "illisible (caméra injoignable)"; }
   show();
 }
+
+// Direct tab shortcut for the detection notification (same setting as in Paramètres).
+async function refreshNotify() {
+  try {
+    const r = await api("/api/settings");
+    if (!r.ok) throw new Error();
+    const s = (await r.json()).settings.find((x) => x.key === "notify_on_detection");
+    $("notify").checked = !!(s && s.value);
+    $("notify").disabled = !s;
+  } catch { $("notify").disabled = true; }
+}
+$("notify").addEventListener("change", async () => {
+  const want = $("notify").checked;
+  $("notify").disabled = true;
+  try {
+    const r = await postJson("/api/settings", { notify_on_detection: want });
+    if (!r.ok) { $("notify").checked = !want; ctlError("réglage refusé"); }
+  } catch { $("notify").checked = !want; }
+  $("notify").disabled = false;
+});
 
 $("day").value = isoDay(new Date());
 refreshStatus();
