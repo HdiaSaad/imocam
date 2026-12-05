@@ -10,6 +10,7 @@ from typing import Callable
 
 import bottle
 
+from . import __version__
 from .auth import COOKIE, SESSION_DAYS, WebAuth
 from .config import Config
 from .control import ControlError
@@ -122,7 +123,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
     @app.get("/api/status")
     def status():
         return {**state.snapshot(), "disk_used": index.total_bytes(),
-                "disk_cap": int(current().disk_cap_gb * GB), "clip_count": index.count_ok()}
+                "disk_cap": int(current().disk_cap_gb * GB), "clip_count": index.count_ok(),
+                "version": __version__}
 
     @app.get("/live/<quality>.mp4")
     def live_view(quality):

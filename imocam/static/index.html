@@ -37,6 +37,7 @@
         <button id="stop">Arrêter le direct</button>
         <span class="spacer"></span>
         <button id="snap" title="Télécharge une image HD de la caméra">📷 Capture</button>
+        <button data-fullscreen="live-zoom" title="Plein écran (double-clic sur l'image, Échap pour sortir)">⛶ Plein écran</button>
       </div>
       <p id="snap-msg" class="err" hidden></p>
     </div>
@@ -92,6 +93,12 @@
       <h2>Informations</h2>
       <dl id="info" class="info"></dl>
     </div>
+    <div class="panel about">
+      <h2>À propos</h2>
+      <p><strong>imocam</strong> <span id="version" class="hint"></span></p>
+      <p>Remplace l'app IMOU chez soi : copie les clips de la carte SD sur ce PC et montre la caméra en direct, sans passer par le cloud IMOU.</p>
+      <p class="credit">Développé par <strong>Hdia Saad</strong></p>
+    </div>
   </section>
 </main>
 
@@ -113,6 +120,7 @@
       <button data-z="reset" aria-label="Réinitialiser le zoom">⟲</button>
     </div>
     <span class="spacer"></span>
+    <button data-fullscreen="player-zoom" title="Plein écran">⛶</button>
     <a id="dl2" download>Télécharger</a>
     <button id="del" class="danger">Supprimer</button>
   </div>

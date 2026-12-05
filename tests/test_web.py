@@ -168,3 +168,10 @@ def test_page_and_static_files_are_revalidated(ctx):
     *_, app = ctx
     assert app.get("/").headers["Cache-Control"] == "no-cache"
     assert app.get("/static/app.js").headers["Cache-Control"] == "no-cache"
+
+
+def test_status_reports_version(ctx):
+    import imocam
+    *_, app = ctx
+    assert app.get("/api/status").json["version"] == imocam.__version__
+    assert imocam.__version__.count(".") == 2

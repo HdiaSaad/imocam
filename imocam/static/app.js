@@ -245,6 +245,24 @@ $("snap").addEventListener("click", async () => {
   }
 });
 
+// ---- full screen: the zoomable frame, so zoom and pan keep working ---------------
+function toggleFullscreen(frame) {
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    return;
+  }
+  const req = frame.requestFullscreen || frame.webkitRequestFullscreen;
+  if (req) req.call(frame).catch?.(() => {});
+  else { // iPhone: only the video itself can go full screen
+    const v = frame.querySelector("video");
+    if (v && v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  }
+}
+document.querySelectorAll("[data-fullscreen]").forEach((b) => {
+  b.addEventListener("click", () => toggleFullscreen($(b.dataset.fullscreen)));
+});
+$("live-zoom").addEventListener("dblclick", () => toggleFullscreen($("live-zoom")));
+
 // ---- camera controls ------------------------------------------------------------
 function ctlError(msg) {
   $("ctl-msg").textContent = msg;
@@ -546,6 +564,7 @@ async function loadInfo() {
   const rows = [];
   try {
     const s = await (await api("/api/status")).json();
+    $("version").textContent = s.version ? `version ${s.version}` : "";
     rows.push(["Caméra", `${s.camera_online ? "en ligne" : "hors ligne"} · ${s.camera_ip || "—"}`]);
     rows.push(["Clips sur ce PC", `${s.clip_count} · ${size(s.disk_used)} sur ${size(s.disk_cap)}`]);
     rows.push(["Dernière synchro", ago(s.last_sync) + (s.backlog ? ` · ${s.backlog} anciens clips à copier` : "")]);
