@@ -109,6 +109,7 @@ button:disabled, .check input:disabled { opacity: .5; cursor: default; }
 .info dt { color: var(--muted); }
 .info dd { margin: 0; }
 #snap-msg { margin: 8px 0 0; }
+.side { display: grid; gap: 20px; align-content: start; }
 .about p { margin: 0; line-height: 1.5; }
 .about .credit { color: var(--muted); }
 
