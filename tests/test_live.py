@@ -8,7 +8,7 @@ def test_live_command_copies_without_reencode():
     joined = " ".join(cmd)
     assert "rtsp://admin:a%40b@192.168.1.12:554/cam/realmonitor?channel=1&subtype=1" in cmd
     assert cmd[cmd.index("-c:v") + 1] == "copy" and "-an" in cmd
-    assert "frag_keyframe" in joined and cmd[-1] == "pipe:1"
+    assert "empty_moov" in joined and cmd[-1] == "pipe:1"  # fragmented MP4 for streaming
 
 
 def test_live_command_main_uses_subtype_0():
@@ -67,3 +67,12 @@ def test_live_command_has_rtsp_io_timeout():
     # Without it, a camera that vanishes mid-stream blocks the read (and the viewer slot) forever.
     cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
     assert cmd.index("-timeout") < cmd.index("-i") and cmd[cmd.index("-timeout") + 1] == "5000000"
+
+
+def test_live_command_is_low_latency():
+    # One fragment per frame and no input buffering: the browser can show each frame as
+    # soon as it arrives instead of waiting for the next keyframe (~1.3 s on this camera).
+    cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
+    i = cmd.index("-i")
+    assert cmd[cmd.index("-fflags") + 1] == "nobuffer" and cmd.index("-fflags") < i
+    assert "frag_every_frame" in cmd[cmd.index("-movflags") + 1]

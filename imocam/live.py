@@ -47,10 +47,12 @@ def live_command(cfg: Config, quality: str) -> list[str]:
     bsf = ["-bsf:v", "h264_metadata" if quality == "sub" else "hevc_metadata"]
     # -timeout (µs): give up if the camera stops sending, so a vanished camera
     # releases the viewer slot instead of blocking forever.
+    # -fflags nobuffer + one fragment per frame: each frame reaches the browser at once
+    # instead of waiting for the next keyframe (~1.3 s on this camera).
     return [str(cfg.ffmpeg_path), "-v", "error", "-rtsp_transport", "tcp",
-            "-timeout", "5000000", "-i", rtsp_url(cfg, QUALITIES[quality]),
+            "-fflags", "nobuffer", "-timeout", "5000000", "-i", rtsp_url(cfg, QUALITIES[quality]),
             "-an", "-c:v", "copy", *bsf, "-f", "mp4",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]
+            "-movflags", "frag_every_frame+empty_moov+default_base_moof", "pipe:1"]
 
 
 def stream_live(cfg: Config, quality: str, limiter: LiveLimiter) -> Iterator[bytes]:

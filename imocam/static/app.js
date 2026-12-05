@@ -60,35 +60,146 @@ window.addEventListener("hashchange", showTab);
 // Streams only while wanted, on the Direct tab, and the browser tab is visible.
 const liveActive = () => liveWanted && tab() === "direct" && !document.hidden;
 let liveShown = null; // what is currently playing, to avoid restarting the stream for nothing
+let liveAbort = null; // stops the current stream download
 function showLive() {
   const want = liveActive() ? liveSrc : null;
   $("live-off").hidden = liveWanted;
   if (want === liveShown) return;
   liveShown = want;
-  const v = $("live");
+  stopStream();
   $("live-msg").hidden = true;
+  if (want) startStream(want);
+}
+function stopStream() {
+  if (liveAbort) { liveAbort.abort(); liveAbort = null; }
+  const v = $("live"), old = v.src;
   v.pause();
   v.removeAttribute("src");
   v.load(); // closes the previous stream, so the server stops its ffmpeg
-  if (!want) return;
-  v.src = `/live/${want}.mp4?t=${Date.now()}`;
-  v.play().catch(() => {});
+  if (old.startsWith("blob:")) URL.revokeObjectURL(old);
 }
-$("live").addEventListener("error", () => {
-  if (!liveShown || !$("live").getAttribute("src")) return;
+function liveFailed() {
   $("live-msg").textContent = liveSrc === "main"
     ? "HD indisponible (navigateur sans HEVC ou caméra occupée) — essaie Léger."
     : "Direct indisponible (caméra injoignable ou occupée).";
   $("live-msg").hidden = false;
+}
+async function startStream(quality) {
+  const ctl = new AbortController();
+  liveAbort = ctl;
+  const url = `/live/${quality}.mp4?t=${Date.now()}`;
+  try {
+    await playMse(url, $("live"), ctl.signal);
+    if (!ctl.signal.aborted) liveFailed(); // the stream ended by itself
+  } catch (e) {
+    if (ctl.signal.aborted) return;
+    if (e.message === "no-mse") { // old browsers / iPhone: plain progressive playback
+      $("live").src = url;
+      $("live").play().catch(() => {});
+    } else liveFailed();
+  }
+}
+
+// Codec string for MediaSource, read from the stream's init segment (avcC / hvcC box).
+function codecFromInit(d) {
+  const find = (s) => {
+    outer: for (let i = 0; i + 4 <= d.length; i++) {
+      for (let k = 0; k < 4; k++) if (d[i + k] !== s.charCodeAt(k)) continue outer;
+      return i;
+    }
+    return -1;
+  };
+  const hex = (n) => n.toString(16).padStart(2, "0");
+  let i = find("avcC");
+  if (i >= 0) return `avc1.${hex(d[i + 5])}${hex(d[i + 6])}${hex(d[i + 7])}`;
+  i = find("hvcC");
+  if (i < 0) return null;
+  const b = d[i + 5], space = b >> 6, tier = (b >> 5) & 1, idc = b & 31;
+  let compat = ((d[i + 6] << 24) | (d[i + 7] << 16) | (d[i + 8] << 8) | d[i + 9]) >>> 0, rev = 0;
+  for (let k = 0; k < 32; k++) { rev = ((rev << 1) | (compat & 1)) >>> 0; compat >>>= 1; }
+  const cons = [...d.subarray(i + 10, i + 16)];
+  while (cons.length && cons[cons.length - 1] === 0) cons.pop();
+  const entry = find("hev1") >= 0 ? "hev1" : "hvc1";
+  return `${entry}.${["", "A", "B", "C"][space]}${idc}.${rev.toString(16)}.${tier ? "H" : "L"}${d[i + 16]}`
+    + cons.map((c) => "." + c.toString(16)).join("");
+}
+
+// Low-latency live: read the stream as fast as it arrives (a plain <video src> lets
+// the browser fall behind by a minute or more), feed it to MediaSource and always
+// play the newest frame. Resolves when the stream ends; throws "no-mse" if unsupported.
+async function playMse(url, video, signal) {
+  if (!window.MediaSource) throw new Error("no-mse");
+  const resp = await api(url, { signal });
+  if (!resp.ok) throw new Error(`http ${resp.status}`);
+  const reader = resp.body.getReader();
+  // Collect bytes until the init segment (ftyp + moov) is complete.
+  let head = new Uint8Array(0), initEnd = -1;
+  while (initEnd < 0) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const merged = new Uint8Array(head.length + value.length);
+    merged.set(head); merged.set(value, head.length); head = merged;
+    for (let off = 0; off + 8 <= head.length;) {
+      const size = new DataView(head.buffer).getUint32(off);
+      const type = String.fromCharCode(...head.subarray(off + 4, off + 8));
+      if (size < 8 || off + size > head.length) break;
+      off += size;
+      if (type === "moov") { initEnd = off; break; }
+    }
+  }
+  const codec = codecFromInit(head.subarray(0, initEnd));
+  const mime = `video/mp4; codecs="${codec}"`;
+  if (!codec || !MediaSource.isTypeSupported(mime)) {
+    reader.cancel();
+    throw new Error("no-mse");
+  }
+  const ms = new MediaSource();
+  video.src = URL.createObjectURL(ms);
+  await new Promise((r) => ms.addEventListener("sourceopen", r, { once: true }));
+  const sb = ms.addSourceBuffer(mime);
+  const queue = [head];
+  const pump = () => {
+    if (sb.updating || !queue.length || ms.readyState !== "open") return;
+    try {
+      sb.appendBuffer(queue.shift());
+    } catch (e) { // buffer full: drop old video and retry
+      if (e.name === "QuotaExceededError" && video.buffered.length) {
+        sb.remove(video.buffered.start(0), Math.max(video.buffered.start(0) + 1, video.currentTime - 2));
+      } else throw e;
+    }
+  };
+  sb.addEventListener("updateend", () => {
+    const b = video.buffered;
+    if (b.length) {
+      const end = b.end(b.length - 1);
+      if (end - video.currentTime > 1.0) video.currentTime = end - 0.15; // stay at the live edge
+      if (!sb.updating && video.currentTime - b.start(0) > 20) { // keep memory small
+        sb.remove(b.start(0), video.currentTime - 5);
+        return;
+      }
+    }
+    if (video.paused) video.play().catch(() => {});
+    pump();
+  });
+  pump();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done || signal.aborted) return;
+    queue.push(value);
+    pump();
+  }
+}
+$("live").addEventListener("error", () => {
+  if (liveShown && $("live").getAttribute("src") && !$("live").src.startsWith("blob:")) liveFailed();
 });
-// Jump to the live edge if the browser falls behind.
+// Safety net: jump to the live edge if playback still falls behind.
 setInterval(() => {
   const v = $("live");
   if (liveShown && v.buffered.length) {
     const edge = v.buffered.end(v.buffered.length - 1);
-    if (edge - v.currentTime > 4) v.currentTime = edge - 0.5;
+    if (edge - v.currentTime > 2) v.currentTime = edge - 0.2;
   }
-}, 2000);
+}, 1000);
 
 document.querySelectorAll(".live-controls [data-src]").forEach((b) =>
   b.addEventListener("click", () => {
