@@ -17,8 +17,10 @@ Goals
 - Move: up / down / left / right, hold to move, release to stop.
 - Floodlight: one button. On stays on until clicked off; off restores exactly the
   lighting the camera had before (owner's rule).
-- "Allumer la lumière à la détection" checkbox: the camera itself lights up on motion
-  detection, so it works with the PC off (owner chose option A).
+- "Allumer la lumière à la détection" checkbox: checking it turns the camera's option
+  on, unchecking turns it off (owner: it must be possible to enable *and* disable it).
+  The camera itself lights up on motion detection, so it works with the PC off (owner
+  chose option A). The checkbox always shows the camera's real setting.
 - Zoom in the browser (wheel, pinch, + / − / reset, drag to pan when zoomed); also in
   the clip player.
 - The UI shows the real state read from the camera (light on/off, detection option),
