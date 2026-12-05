@@ -212,3 +212,107 @@ def test_failed_start_does_not_leave_a_move_pending(tmp_path):
     with pytest.raises(ControlError):
         ctl.move("left")
     ctl.watchdog_tick()  # nothing to stop, no exception
+
+
+# --- final review fixes --------------------------------------------------------------
+
+def test_confirm_never_starts_a_move(tmp_path):
+    # a late confirmation (out of order, after release) must not restart the camera
+    ctl, cam = make(tmp_path)
+    ctl.move("up")
+    ctl.move(None)
+    ctl.move("up", confirm=True)
+    assert cam.ptz_calls == [(0, 3, False), (0, 3, True)]
+
+
+def test_two_viewers_latest_wins(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.move("up")            # viewer A
+    ctl.move("left")          # viewer B takes over
+    ctl.move("up", confirm=True)  # A's confirmation: ignored
+    assert cam.ptz_calls == [(0, 3, False), (0, 3, True), (2, 3, False)]
+
+
+def test_fail_fast_after_camera_error(tmp_path):
+    clock, opens = Clock(), []
+
+    def down():
+        opens.append(1)
+        raise CameraError("unreachable")
+    ctl = CameraControl(down, tmp_path, clock=clock)
+    with pytest.raises(ControlError):
+        ctl.light_state()
+    assert len(opens) == 2
+    with pytest.raises(ControlError):
+        ctl.light_state()
+    assert len(opens) == 2  # no new login attempt for a few seconds
+    clock.t = 5.1
+    with pytest.raises(ControlError):
+        ctl.light_state()
+    assert len(opens) == 4
+
+
+def test_busy_camera_answers_instead_of_queueing(tmp_path):
+    import threading
+    ctl, _ = make(tmp_path)
+    ctl._busy_timeout = 0.05
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with ctl._lock:
+            held.set()
+            release.wait(2)
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(1)
+    try:
+        with pytest.raises(ControlError, match="occupée"):
+            ctl.light_state()
+    finally:
+        release.set()
+        t.join()
+
+
+class FlakyStops(FakeCam):
+    def __init__(self, failing_stops):
+        super().__init__()
+        self.failing_stops = failing_stops
+
+    def ptz(self, command, speed, stop):
+        if stop and self.failing_stops:
+            self.failing_stops -= 1
+            raise CameraError("wifi drop")
+        super().ptz(command, speed, stop)
+
+
+def test_failed_watchdog_stop_is_retried(tmp_path):
+    clock, cam = Clock(), FlakyStops(failing_stops=2)
+    ctl, _ = make(tmp_path, cam, clock)
+    ctl.move("right")
+    clock.t = 2.0
+    ctl.watchdog_tick()  # both stop attempts fail
+    assert (3, 3, True) not in cam.ptz_calls
+    clock.t = 7.5  # after the fail-fast pause
+    ctl.watchdog_tick()
+    assert cam.ptz_calls[-1] == (3, 3, True)
+    ctl.watchdog_tick()
+    assert cam.ptz_calls.count((3, 3, True)) == 1
+
+
+def test_pending_stop_gives_up_after_30s(tmp_path):
+    clock, cam = Clock(), FlakyStops(failing_stops=10 ** 6)
+    ctl, _ = make(tmp_path, cam, clock)
+    ctl.move("right")
+    clock.t = 2.0
+    ctl.watchdog_tick()
+    clock.t = 40.0
+    ctl.watchdog_tick()
+    assert ctl._pending_stop is None
+
+
+def test_light_off_when_already_off_without_file_changes_nothing(tmp_path):
+    cam = FakeCam()
+    cam.configs["LightingScheme"] = [{"LightingMode": "InfraredMode"}] * 3  # owner's own choice
+    ctl, _ = make(tmp_path, cam)
+    ctl.light_off()
+    assert cam.sets == [] and cam.configs["LightingScheme"][0]["LightingMode"] == "InfraredMode"

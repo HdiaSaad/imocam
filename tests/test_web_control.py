@@ -21,10 +21,10 @@ class FakeControl:
             raise ControlError("caméra injoignable")
         self.calls.append(call)
 
-    def move(self, direction):
+    def move(self, direction, confirm=False):
         if direction not in (None, "up", "down", "left", "right"):
             raise ValueError(direction)
-        self._do("move", direction)
+        self._do("move", direction, *(["confirm"] if confirm else []))
 
     def light_state(self):
         self._do("state")
@@ -61,6 +61,13 @@ def test_ptz_move_and_stop(ctx):
     post(app, "/api/ptz", {"direction": "left"})
     post(app, "/api/ptz", {"direction": None})
     assert ctl.calls == [("move", "left"), ("move", None)]
+
+
+def test_ptz_confirmation_is_passed_on(ctx):
+    ctl, app = ctx
+    post(app, "/api/ptz", {"direction": "left", "confirm": True})
+    post(app, "/api/ptz", {"direction": "left", "confirm": "yes"}, status=400)
+    assert ctl.calls == [("move", "left", "confirm")]
 
 
 def test_ptz_bad_direction(ctx):

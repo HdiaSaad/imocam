@@ -166,7 +166,14 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
     @app.post("/api/ptz")
     def ptz():
         direction = body_field("direction", lambda v: v is None or v in ("up", "down", "left", "right"))
-        run(lambda: control.move(direction))
+        body = bottle.request.json
+        confirm = body.get("confirm", False)
+        if not isinstance(confirm, bool):
+            json_error(400, "invalid confirm")
+        if confirm:
+            run(lambda: control.move(direction, confirm=True))
+        else:
+            run(lambda: control.move(direction))
         return done()
 
     @app.get("/api/light")

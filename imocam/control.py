@@ -25,6 +25,9 @@ FALLBACK_WHITE = "Auto"
 DIRECTIONS = {"up": 0, "down": 1, "left": 2, "right": 3}
 SPEED = 3          # 1-8; the camera coasts ~0.3 s after stop, so keep it moderate
 DEADMAN_S = 1.5    # stop a move the page has not confirmed for this long
+FAIL_PAUSE_S = 5.0     # after a failure, answer at once instead of logging in again
+BUSY_TIMEOUT_S = 8.0   # a request waits at most this long for another command to finish
+STOP_RETRY_S = 30.0    # keep retrying a failed stop this long
 
 
 class ControlError(Exception):
@@ -58,6 +61,9 @@ class CameraControl:
         self._restore_file = Path(data_dir) / "run" / "light_restore.json"
         self._moving: str | None = None
         self._confirmed = 0.0
+        self._pending_stop: tuple[int, float] | None = None  # (code, give-up time)
+        self._down_until: float | None = None
+        self._busy_timeout = BUSY_TIMEOUT_S
 
     # -- connection ---------------------------------------------------------------
 
@@ -70,18 +76,32 @@ class CameraControl:
             self._client = None
 
     def _call(self, fn: Callable[[object], object]):
-        """Run fn(client) under the lock; on a camera error log in again once."""
-        with self._lock:
+        """Run fn(client) under the lock; on a camera error log in again once.
+
+        Requests never pile up behind an unreachable camera: they wait at most
+        BUSY_TIMEOUT_S for the lock, and for FAIL_PAUSE_S after a failure they get an
+        answer at once instead of trying to log in again (the web server has 8 threads).
+        """
+        if not self._lock.acquire(timeout=self._busy_timeout):
+            raise ControlError("caméra occupée, réessaie dans un instant")
+        try:
+            if self._down_until is not None and self._clock() < self._down_until:
+                raise ControlError("caméra injoignable, réessaie dans un instant")
             for attempt in (1, 2):
                 try:
                     if self._client is None:
                         self._client = self._open()
-                    return fn(self._client)
+                    result = fn(self._client)
+                    self._down_until = None
+                    return result
                 except CameraError as e:
                     self._drop()
                     if attempt == 2:
                         log.warning("camera control failed: %s", e)
+                        self._down_until = self._clock() + FAIL_PAUSE_S
                         raise ControlError("caméra injoignable, réessaie dans un instant") from e
+        finally:
+            self._lock.release()
 
     # -- lights -------------------------------------------------------------------
 
@@ -113,9 +133,10 @@ class CameraControl:
                 saved = json.loads(self._restore_file.read_text(encoding="utf-8"))
                 scheme, lighting = saved["LightingScheme"], saved["Lighting_V2"]
             except (OSError, ValueError, KeyError):
-                scheme = [{**s, "LightingMode": FALLBACK_SCHEME}
-                          for s in c.get_config("LightingScheme")]
-                lighting = c.get_config("Lighting_V2")
+                scheme, lighting = c.get_config("LightingScheme"), c.get_config("Lighting_V2")
+                if not light_is_on(scheme, lighting):
+                    return  # already off: never touch a setting the owner chose elsewhere
+                scheme = [{**s, "LightingMode": FALLBACK_SCHEME} for s in scheme]
                 for l in _whites(lighting):
                     l["Mode"] = FALLBACK_WHITE
             c.set_config("LightingScheme", scheme)
@@ -126,28 +147,57 @@ class CameraControl:
 
     # -- moves --------------------------------------------------------------------
 
-    def move(self, direction: str | None) -> None:
-        """Start (or confirm) a move; None stops. The page confirms every 500 ms while
-        the button is held; without confirmation the watchdog stops the camera."""
+    def move(self, direction: str | None, confirm: bool = False) -> None:
+        """Start a move, or stop it with None. While the button is held the page sends
+        confirmations (confirm=True) every 500 ms; a confirmation only extends the move
+        in progress and never starts one (it may arrive late, after the release). Without
+        confirmations the watchdog stops the camera. The latest viewer wins."""
         if direction is not None and direction not in DIRECTIONS:
             raise ValueError(f"unknown direction {direction!r}")
-        with self._lock:
-            if direction == self._moving:
-                self._confirmed = self._clock()
+        if not self._lock.acquire(timeout=self._busy_timeout):
+            raise ControlError("caméra occupée, réessaie dans un instant")
+        try:
+            if direction == self._moving or confirm:
+                if direction == self._moving:
+                    self._confirmed = self._clock()
+                return
+            if direction is None and self._moving is None and self._pending_stop:
+                self._retry_pending_stop()
                 return
             self._stop_locked()
             if direction is None:
                 return
             code = DIRECTIONS[direction]
             self._call(lambda c: c.ptz(code, SPEED, False))
+            self._pending_stop = None  # the new move replaces whatever was still going
             self._moving, self._confirmed = direction, self._clock()
+        finally:
+            self._lock.release()
 
     def _stop_locked(self) -> None:
         if self._moving is None:
             return
         code = DIRECTIONS[self._moving]
-        self._moving = None  # even if the stop fails: the next tick must not retry forever
-        self._call(lambda c: c.ptz(code, SPEED, True))
+        self._moving = None
+        try:
+            self._call(lambda c: c.ptz(code, SPEED, True))
+        except ControlError:
+            # the camera may still be turning: the watchdog keeps retrying the stop
+            self._pending_stop = (code, self._clock() + STOP_RETRY_S)
+            raise
+
+    def _retry_pending_stop(self) -> None:
+        code, give_up = self._pending_stop
+        if self._clock() > give_up:
+            log.warning("could not stop the camera for %.0f s, giving up", STOP_RETRY_S)
+            self._pending_stop = None
+            return
+        try:
+            self._call(lambda c: c.ptz(code, SPEED, True))
+        except ControlError:
+            return
+        log.info("pending stop delivered")
+        self._pending_stop = None
 
     def watchdog_tick(self) -> None:
         with self._lock:
@@ -157,6 +207,8 @@ class CameraControl:
                     self._stop_locked()
                 except ControlError:
                     pass
+            elif self._moving is None and self._pending_stop:
+                self._retry_pending_stop()
 
     def start_watchdog(self) -> None:
         def loop():

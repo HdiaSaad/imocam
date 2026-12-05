@@ -116,10 +116,17 @@ async function ctlReply(r) {
 }
 
 // Moves: the page confirms every 500 ms while the button is held; if it stops
-// confirming (tab closed, Wi-Fi lost) imocam stops the camera by itself.
-let moving = null, moveTimer = null;
+// confirming (tab closed, Wi-Fi lost) imocam stops the camera by itself. A
+// confirmation can never start a move, and is skipped while a request is pending.
+let moving = null, moveTimer = null, confirmPending = false;
 function sendMove(dir) {
   return postJson("/api/ptz", { direction: dir }).then(ctlReply).catch(() => {});
+}
+function confirmMove(dir) {
+  if (confirmPending) return;
+  confirmPending = true;
+  postJson("/api/ptz", { direction: dir, confirm: true }).then(ctlReply).catch(() => {})
+    .finally(() => { confirmPending = false; });
 }
 function startMove(dir) {
   if (moving === dir) return;
@@ -127,7 +134,7 @@ function startMove(dir) {
   clearInterval(moveTimer);
   document.querySelectorAll(".pad [data-dir]").forEach((b) => b.classList.toggle("on", b.dataset.dir === dir));
   sendMove(dir);
-  moveTimer = setInterval(() => sendMove(dir), 500);
+  moveTimer = setInterval(() => confirmMove(dir), 500);
 }
 function stopMove() {
   if (!moving) return;
@@ -244,7 +251,13 @@ function zoomable(frame, bar) {
   });
   const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
   for (const ev of ["pointerup", "pointercancel"]) frame.addEventListener(ev, up);
-  window.addEventListener("resize", () => { z.s = 1; apply(); }); // framing changes: start over
+  // Width change (rotation, window resize): start over. Height-only changes (a phone's
+  // address bar showing/hiding while scrolling to the controls) keep the zoom.
+  let lastWidth = frame.clientWidth;
+  window.addEventListener("resize", () => {
+    if (frame.clientWidth !== lastWidth) { lastWidth = frame.clientWidth; z.s = 1; }
+    apply();
+  });
   return { reset() { z.s = 1; apply(); } };
 }
 const zooms = {};
