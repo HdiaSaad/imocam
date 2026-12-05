@@ -1,0 +1,161 @@
+import copy
+
+import pytest
+
+from imocam.control import CameraControl, ControlError, light_is_on
+from imocam.dahua import CameraError
+
+
+def light(kind, mode="Auto", pct=0):
+    return {"Correction": 50, "LightType": kind, "Mode": mode, "PercentOfMaxBrightness": pct,
+            "Sensitive": 3}
+
+
+def lighting():
+    return [[light("InfraredLight"), light("WhiteLight", pct=100), light("AIMixLight")]
+            for _ in range(3)]
+
+
+SCHEME = [{"LightingMode": "AIMode"}] * 3
+MOTION = {"Enable": True, "Level": 3, "EventHandler": {
+    "RecordEnable": True, "RecordLatch": 10,
+    "LightingLink": {"Enable": False, "FilckerIntevalTime": 5, "FilckerLightType": "WhiteLight",
+                     "FilckerTimes": 5}}}
+
+
+class FakeCam:
+    def __init__(self, configs=None, fail_times=0):
+        self.configs = configs if configs is not None else {
+            "LightingScheme": copy.deepcopy(SCHEME), "Lighting_V2": lighting(),
+            "MotionDetect": copy.deepcopy(MOTION)}
+        self.sets, self.ptz_calls, self.fail_times, self.closed = [], [], fail_times, False
+
+    def _maybe_fail(self):
+        if self.fail_times:
+            self.fail_times -= 1
+            raise CameraError("dropped")
+
+    def get_config(self, name):
+        self._maybe_fail()
+        return copy.deepcopy(self.configs[name])
+
+    def set_config(self, name, table):
+        self._maybe_fail()
+        self.sets.append(name)
+        self.configs[name] = copy.deepcopy(table)
+
+    def ptz(self, command, speed, stop):
+        self._maybe_fail()
+        self.ptz_calls.append((command, speed, stop))
+
+    def close(self):
+        self.closed = True
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def make(tmp_path, cam=None, clock=None):
+    cam = cam or FakeCam()
+    return CameraControl(lambda: cam, tmp_path, clock=clock or Clock()), cam
+
+
+def whites(cam):
+    return [l["Mode"] for p in cam.configs["Lighting_V2"] for l in p if l["LightType"] == "WhiteLight"]
+
+
+# --- lighting ------------------------------------------------------------------
+
+def test_light_on_saves_then_switches(tmp_path):
+    ctl, cam = make(tmp_path)
+    assert ctl.light_state() == {"on": False, "detection": False}
+    ctl.light_on()
+    assert all(s["LightingMode"] == "WhiteMode" for s in cam.configs["LightingScheme"])
+    assert whites(cam) == ["Manual"] * 3
+    others = [l for p in cam.configs["Lighting_V2"] for l in p if l["LightType"] != "WhiteLight"]
+    assert all(l["Mode"] == "Auto" for l in others)
+    assert (tmp_path / "run" / "light_restore.json").exists()
+    assert ctl.light_state()["on"] is True
+
+
+def test_light_off_restores_exactly(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.light_on()
+    ctl.light_off()
+    assert cam.configs["LightingScheme"] == SCHEME and cam.configs["Lighting_V2"] == lighting()
+    assert not (tmp_path / "run" / "light_restore.json").exists()
+    assert ctl.light_state()["on"] is False
+
+
+def test_light_off_after_restart_uses_saved_file(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.light_on()
+    ctl2, _ = make(tmp_path, cam)
+    ctl2.light_off()
+    assert cam.configs["LightingScheme"] == SCHEME and cam.configs["Lighting_V2"] == lighting()
+
+
+def test_light_on_twice_keeps_first_saved_state(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.light_on()
+    ctl.light_on()
+    ctl.light_off()
+    assert cam.configs["LightingScheme"] == SCHEME and whites(cam) == ["Auto"] * 3
+
+
+def test_light_off_without_file_uses_fallback(tmp_path):
+    cam = FakeCam()
+    cam.configs["LightingScheme"] = [{"LightingMode": "WhiteMode"}] * 3
+    for p in cam.configs["Lighting_V2"]:
+        for l in p:
+            if l["LightType"] == "WhiteLight":
+                l["Mode"] = "Manual"
+    ctl, _ = make(tmp_path, cam)
+    assert ctl.light_state()["on"] is True  # switched on from the IMOU app
+    ctl.light_off()
+    assert cam.configs["LightingScheme"] == SCHEME and whites(cam) == ["Auto"] * 3
+
+
+def test_light_is_on_needs_both():
+    lit = lighting()
+    for p in lit:
+        for l in p:
+            if l["LightType"] == "WhiteLight":
+                l["Mode"] = "Manual"
+    assert light_is_on([{"LightingMode": "WhiteMode"}] * 3, lit)
+    assert not light_is_on(SCHEME, lit)
+    assert not light_is_on([{"LightingMode": "WhiteMode"}] * 3, lighting())
+
+
+def test_detection_toggle_touches_only_enable(tmp_path):
+    ctl, cam = make(tmp_path)
+    ctl.set_detection_light(True)
+    expected = copy.deepcopy(MOTION)
+    expected["EventHandler"]["LightingLink"]["Enable"] = True
+    assert cam.configs["MotionDetect"] == expected
+    assert ctl.light_state()["detection"] is True
+    ctl.set_detection_light(False)
+    assert cam.configs["MotionDetect"] == MOTION
+
+
+def test_reconnects_once_then_errors(tmp_path):
+    opened = []
+
+    def open_client():
+        cam = FakeCam(fail_times=1 if not opened else 0)
+        opened.append(cam)
+        return cam
+    ctl = CameraControl(open_client, tmp_path, clock=Clock())
+    assert ctl.light_state()["on"] is False  # first client failed, second worked
+    assert len(opened) == 2 and opened[0].closed
+
+    def always_down():
+        raise CameraError("unreachable")
+    ctl2 = CameraControl(always_down, tmp_path, clock=Clock())
+    with pytest.raises(ControlError):
+        ctl2.light_state()
