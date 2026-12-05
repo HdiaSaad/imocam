@@ -53,3 +53,48 @@ body.login { display: grid; place-items: center; min-height: 100vh; }
 .login-box button { padding: 9px; }
 .login-err { color: var(--bad); margin: 0; }
 #logout { margin-left: auto; }
+
+/* tabs */
+.tabs { display: flex; gap: 4px; }
+.tabs a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 6px;
+          border: 1px solid transparent; }
+.tabs a:hover { color: var(--text); }
+.tabs a.on { color: var(--text); border-color: var(--line); background: var(--panel); }
+
+/* live tab: video + control panel */
+.live { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 20px; align-items: start; }
+.live-frame { max-height: 70vh; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px;
+         display: grid; gap: 8px; align-content: start; }
+.panel h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px;
+            color: var(--muted); margin: 8px 0 0; }
+.panel h2:first-child { margin-top: 0; }
+.hint { color: var(--muted); font-size: 12px; margin: 0; }
+.pad { display: grid; grid-template-columns: repeat(3, 48px); grid-template-rows: repeat(3, 48px);
+       gap: 6px; justify-content: center; }
+.pad button { padding: 0; font-size: 16px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pad .up { grid-area: 1 / 2; } .pad .left { grid-area: 2 / 1; } .pad .center { grid-area: 2 / 2; }
+.pad .right { grid-area: 2 / 3; } .pad .down { grid-area: 3 / 2; }
+.pad button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.zoom-bar { display: flex; gap: 6px; align-items: center; }
+.zoom-level { min-width: 40px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+.light { width: 100%; }
+.light.on { background: #f5c542; color: #1a1d20; border-color: #f5c542; }
+.check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+button:disabled, .check input:disabled { opacity: .5; cursor: default; }
+
+/* browser zoom */
+.zoom-frame { overflow: hidden; touch-action: none; }
+.zoom-frame video { transform-origin: 0 0; }
+.zoom-frame.zoomed { cursor: grab; }
+.player-frame { position: relative; border-radius: 6px; background: #000; }
+.player-frame video { max-height: 72vh; }
+.spacer { flex: 1; }
+
+@media (max-width: 800px) {
+  header { flex-wrap: wrap; gap: 10px 16px; padding: 10px 14px; }
+  main { padding: 12px; }
+  .live { grid-template-columns: 1fr; }
+  .pad { grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); }
+}

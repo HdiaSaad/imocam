@@ -78,7 +78,7 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
     def login_page():
         if is_local():
             bottle.redirect("/", 303)
-        return bottle.static_file("login.html", root=str(STATIC))
+        return page_file("login.html")
 
     @app.post("/login")
     def login():
@@ -100,13 +100,18 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         bottle.response.delete_cookie(COOKIE, path="/")
         bottle.redirect("/login", 303)
 
+    def page_file(name: str):
+        r = bottle.static_file(name, root=str(STATIC))
+        r.set_header("Cache-Control", "no-cache")  # revalidate: updates show up at once
+        return r
+
     @app.get("/")
     def home():
-        return bottle.static_file("index.html", root=str(STATIC))
+        return page_file("index.html")
 
     @app.get("/static/<name:path>")
     def static(name):
-        return bottle.static_file(name, root=str(STATIC))
+        return page_file(name)
 
     @app.get("/api/status")
     def status():

@@ -161,3 +161,10 @@ def test_live_uses_current_camera_ip(ctx, monkeypatch):
     monkeypatch.setattr("imocam.web.stream_live", fake_stream)
     app.get("/live/sub.mp4")
     assert seen == ["192.168.1.20"]
+
+
+def test_page_and_static_files_are_revalidated(ctx):
+    # after an imocam update, browsers (phones too) must not keep the old page
+    *_, app = ctx
+    assert app.get("/").headers["Cache-Control"] == "no-cache"
+    assert app.get("/static/app.js").headers["Cache-Control"] == "no-cache"

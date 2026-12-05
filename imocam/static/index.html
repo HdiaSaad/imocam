@@ -9,6 +9,10 @@
 <body>
 <header>
   <h1>imocam</h1>
+  <nav class="tabs">
+    <a href="#direct" data-tab="direct">Direct</a>
+    <a href="#enregistrements" data-tab="enregistrements">Enregistrements</a>
+  </nav>
   <div id="status" class="status">
     <span id="cam"><i class="dot"></i>caméra</span>
     <span id="sync">synchro —</span>
@@ -19,20 +23,48 @@
 </header>
 
 <main>
-  <section class="live">
-    <div class="live-frame">
-      <video id="live" autoplay muted playsinline></video>
-      <div id="live-off" class="live-off">Direct arrêté</div>
-      <div id="live-msg" class="live-off" hidden></div>
+  <section id="tab-direct" class="live">
+    <div class="live-main">
+      <div class="live-frame zoom-frame" id="live-zoom">
+        <video id="live" autoplay muted playsinline></video>
+        <div id="live-off" class="live-off">Direct arrêté</div>
+        <div id="live-msg" class="live-off" hidden></div>
+      </div>
+      <div class="live-controls">
+        <button data-src="sub" class="on">Léger</button>
+        <button data-src="main">HD</button>
+        <button id="stop">Arrêter le direct</button>
+      </div>
     </div>
-    <div class="live-controls">
-      <button data-src="sub" class="on">Léger</button>
-      <button data-src="main">HD</button>
-      <button id="stop">Arrêter le direct</button>
-    </div>
+
+    <aside class="panel">
+      <h2>Mouvement</h2>
+      <div class="pad">
+        <button data-dir="up" class="up" aria-label="Haut">▲</button>
+        <button data-dir="left" class="left" aria-label="Gauche">◀</button>
+        <span class="center"></span>
+        <button data-dir="right" class="right" aria-label="Droite">▶</button>
+        <button data-dir="down" class="down" aria-label="Bas">▼</button>
+      </div>
+      <p class="hint">Maintiens appuyé pour tourner · flèches du clavier</p>
+
+      <h2>Zoom</h2>
+      <div class="zoom-bar" data-zoom="live-zoom">
+        <button data-z="out" aria-label="Dézoomer">−</button>
+        <span class="zoom-level">1.0×</span>
+        <button data-z="in" aria-label="Zoomer">+</button>
+        <button data-z="reset" aria-label="Réinitialiser le zoom">⟲</button>
+      </div>
+      <p class="hint">Molette ou pincement sur l'image · glisser pour se déplacer</p>
+
+      <h2>Lumière</h2>
+      <button id="light" class="light" disabled>💡 Projecteur …</button>
+      <label class="check"><input id="detection" type="checkbox" disabled> Allumer la lumière à la détection</label>
+      <p id="ctl-msg" class="err" hidden></p>
+    </aside>
   </section>
 
-  <section class="clips">
+  <section id="tab-enregistrements" class="clips" hidden>
     <div class="day-bar">
       <button id="prev" aria-label="Jour précédent">◀</button>
       <input id="day" type="date">
@@ -49,10 +81,19 @@
     <span id="player-title"></span>
     <button id="close" aria-label="Fermer">✕</button>
   </div>
-  <video id="video" controls autoplay playsinline></video>
+  <div class="zoom-frame player-frame" id="player-zoom">
+    <video id="video" controls autoplay playsinline></video>
+  </div>
   <p id="hevc" class="hevc" hidden>Ce navigateur ne lit pas la HEVC.
     <a id="dl" download>Télécharger le clip</a> pour l'ouvrir dans ton lecteur vidéo.</p>
   <div class="player-foot">
+    <div class="zoom-bar" data-zoom="player-zoom">
+      <button data-z="out" aria-label="Dézoomer">−</button>
+      <span class="zoom-level">1.0×</span>
+      <button data-z="in" aria-label="Zoomer">+</button>
+      <button data-z="reset" aria-label="Réinitialiser le zoom">⟲</button>
+    </div>
+    <span class="spacer"></span>
     <a id="dl2" download>Télécharger</a>
     <button id="del" class="danger">Supprimer</button>
   </div>

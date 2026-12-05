@@ -1,8 +1,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let liveSrc = "sub";
-let liveOn = true;
-let current = null; // clip shown in the player
+let liveWanted = true; // the owner's choice (Arrêter / Léger / HD)
+let current = null;    // clip shown in the player
 
 const pad = (n) => String(n).padStart(2, "0");
 const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -23,6 +23,9 @@ async function api(url, opts) {
   if (r.status === 401) { location.href = "/login"; throw new Error("login required"); }
   return r;
 }
+const postJson = (url, body) => api(url, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
 const remote = !["127.0.0.1", "localhost"].includes(location.hostname);
 $("logout").hidden = !remote;
 
@@ -39,19 +42,40 @@ async function refreshStatus() {
   }
 }
 
+// ---- tabs -----------------------------------------------------------------------
+const TABS = ["direct", "enregistrements"];
+const tab = () => (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "direct");
+function showTab() {
+  const t = tab();
+  for (const name of TABS) $(`tab-${name}`).hidden = name !== t;
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === t));
+  if (t !== "direct") stopMove();
+  showLive();
+  if (t === "direct") refreshLight();
+  else loadDay();
+}
+window.addEventListener("hashchange", showTab);
+
+// ---- live -----------------------------------------------------------------------
+// Streams only while wanted, on the Direct tab, and the browser tab is visible.
+const liveActive = () => liveWanted && tab() === "direct" && !document.hidden;
+let liveShown = null; // what is currently playing, to avoid restarting the stream for nothing
 function showLive() {
+  const want = liveActive() ? liveSrc : null;
+  $("live-off").hidden = liveWanted;
+  if (want === liveShown) return;
+  liveShown = want;
   const v = $("live");
-  $("live-off").hidden = liveOn;
   $("live-msg").hidden = true;
   v.pause();
   v.removeAttribute("src");
   v.load(); // closes the previous stream, so the server stops its ffmpeg
-  if (!liveOn) return;
-  v.src = `/live/${liveSrc}.mp4?t=${Date.now()}`;
+  if (!want) return;
+  v.src = `/live/${want}.mp4?t=${Date.now()}`;
   v.play().catch(() => {});
 }
 $("live").addEventListener("error", () => {
-  if (!liveOn || !$("live").getAttribute("src")) return;
+  if (!liveShown || !$("live").getAttribute("src")) return;
   $("live-msg").textContent = liveSrc === "main"
     ? "HD indisponible (navigateur sans HEVC ou caméra occupée) — essaie Léger."
     : "Direct indisponible (caméra injoignable ou occupée).";
@@ -60,7 +84,7 @@ $("live").addEventListener("error", () => {
 // Jump to the live edge if the browser falls behind.
 setInterval(() => {
   const v = $("live");
-  if (liveOn && v.buffered.length) {
+  if (liveShown && v.buffered.length) {
     const edge = v.buffered.end(v.buffered.length - 1);
     if (edge - v.currentTime > 4) v.currentTime = edge - 0.5;
   }
@@ -68,16 +92,167 @@ setInterval(() => {
 
 document.querySelectorAll(".live-controls [data-src]").forEach((b) =>
   b.addEventListener("click", () => {
-    liveSrc = b.dataset.src; liveOn = true;
+    liveSrc = b.dataset.src; liveWanted = true; liveShown = null;
     document.querySelectorAll(".live-controls [data-src]").forEach((x) => x.classList.toggle("on", x === b));
     showLive();
   }));
 $("stop").addEventListener("click", () => {
-  liveOn = false;
+  liveWanted = false;
   document.querySelectorAll(".live-controls [data-src]").forEach((x) => x.classList.remove("on"));
   showLive();
 });
 
+// ---- camera controls ------------------------------------------------------------
+function ctlError(msg) {
+  $("ctl-msg").textContent = msg;
+  $("ctl-msg").hidden = !msg;
+}
+async function ctlReply(r) {
+  if (r.ok) { ctlError(""); return r; }
+  let msg = "commande refusée";
+  try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
+  ctlError(msg);
+  throw new Error(msg);
+}
+
+// Moves: the page confirms every 500 ms while the button is held; if it stops
+// confirming (tab closed, Wi-Fi lost) imocam stops the camera by itself.
+let moving = null, moveTimer = null;
+function sendMove(dir) {
+  return postJson("/api/ptz", { direction: dir }).then(ctlReply).catch(() => {});
+}
+function startMove(dir) {
+  if (moving === dir) return;
+  moving = dir;
+  clearInterval(moveTimer);
+  document.querySelectorAll(".pad [data-dir]").forEach((b) => b.classList.toggle("on", b.dataset.dir === dir));
+  sendMove(dir);
+  moveTimer = setInterval(() => sendMove(dir), 500);
+}
+function stopMove() {
+  if (!moving) return;
+  moving = null;
+  clearInterval(moveTimer);
+  document.querySelectorAll(".pad [data-dir]").forEach((b) => b.classList.remove("on"));
+  sendMove(null);
+}
+document.querySelectorAll(".pad [data-dir]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    b.setPointerCapture(e.pointerId);
+    startMove(b.dataset.dir);
+  });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, stopMove);
+  b.addEventListener("contextmenu", (e) => e.preventDefault()); // long press on phones
+});
+const KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+document.addEventListener("keydown", (e) => {
+  const dir = KEYS[e.key];
+  if (!dir || tab() !== "direct" || $("player").open || e.target.matches("input, select, textarea")) return;
+  e.preventDefault();
+  startMove(dir);
+});
+document.addEventListener("keyup", (e) => { if (KEYS[e.key] === moving) stopMove(); });
+window.addEventListener("blur", stopMove);
+
+// Floodlight and detection light: always show what the camera really has.
+let light = null;
+function renderLight() {
+  const b = $("light");
+  b.disabled = $("detection").disabled = light === null;
+  if (light === null) { b.textContent = "💡 Projecteur indisponible"; return; }
+  b.textContent = light.on ? "💡 Éteindre le projecteur" : "💡 Allumer le projecteur";
+  b.classList.toggle("on", light.on);
+  $("detection").checked = light.detection;
+}
+async function refreshLight() {
+  try {
+    light = await (await ctlReply(await api("/api/light"))).json();
+  } catch { light = null; }
+  renderLight();
+}
+$("light").addEventListener("click", async () => {
+  const want = !light.on;
+  $("light").disabled = true;
+  try { await ctlReply(await postJson("/api/light", { on: want })); } catch { /* shown */ }
+  refreshLight();
+});
+$("detection").addEventListener("change", async () => {
+  const want = $("detection").checked;
+  $("detection").disabled = true;
+  try { await ctlReply(await postJson("/api/light/detection", { enabled: want })); } catch { /* shown */ }
+  refreshLight();
+});
+
+// ---- zoom (in the browser only: recordings are untouched) ---------------------------
+function zoomable(frame, bar) {
+  const video = frame.querySelector("video");
+  const z = { s: 1, x: 0, y: 0 };
+  const level = bar.querySelector(".zoom-level");
+  function apply() {
+    const w = frame.clientWidth, h = frame.clientHeight;
+    z.s = Math.min(4, Math.max(1, z.s));
+    z.x = Math.min(0, Math.max(w - w * z.s, z.x));
+    z.y = Math.min(0, Math.max(h - h * z.s, z.y));
+    video.style.transform = `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    level.textContent = `${z.s.toFixed(1)}×`;
+    frame.classList.toggle("zoomed", z.s > 1);
+  }
+  function zoomAt(factor, cx, cy) { // keep the point under (cx, cy) in place
+    const s = Math.min(4, Math.max(1, z.s * factor));
+    z.x = cx - (cx - z.x) * (s / z.s);
+    z.y = cy - (cy - z.y) * (s / z.s);
+    z.s = s;
+    apply();
+  }
+  const center = () => [frame.clientWidth / 2, frame.clientHeight / 2];
+  bar.querySelector("[data-z=in]").addEventListener("click", () => zoomAt(1.25, ...center()));
+  bar.querySelector("[data-z=out]").addEventListener("click", () => zoomAt(0.8, ...center()));
+  bar.querySelector("[data-z=reset]").addEventListener("click", () => { z.s = 1; apply(); });
+  frame.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = frame.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  // Drag to pan (zoomed only) and two-finger pinch.
+  const pts = new Map();
+  let pinch = null;
+  frame.addEventListener("pointerdown", (e) => {
+    if (e.target !== video && e.target !== frame) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+    if (z.s > 1 || pts.size === 2) frame.setPointerCapture(e.pointerId);
+  });
+  frame.addEventListener("pointermove", (e) => {
+    const prev = pts.get(e.pointerId);
+    if (!prev) return;
+    const cur = { x: e.clientX, y: e.clientY };
+    pts.set(e.pointerId, cur);
+    if (pts.size === 2 && pinch) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const r = frame.getBoundingClientRect();
+      zoomAt(d / pinch, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+      pinch = d;
+    } else if (pts.size === 1 && z.s > 1) {
+      z.x += cur.x - prev.x; z.y += cur.y - prev.y;
+      apply();
+    }
+  });
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
+  for (const ev of ["pointerup", "pointercancel"]) frame.addEventListener(ev, up);
+  window.addEventListener("resize", () => { z.s = 1; apply(); }); // framing changes: start over
+  return { reset() { z.s = 1; apply(); } };
+}
+const zooms = {};
+document.querySelectorAll(".zoom-bar").forEach((bar) => {
+  zooms[bar.dataset.zoom] = zoomable($(bar.dataset.zoom), bar);
+});
+
+// ---- recordings -----------------------------------------------------------------
 async function loadDay() {
   const day = $("day").value;
   let clips;
@@ -122,6 +297,7 @@ function openClip(c) {
   $("del").textContent = "Supprimer";
   $("video").src = c.mp4;
   $("player").showModal();
+  zooms["player-zoom"].reset();
 }
 $("video").addEventListener("error", () => { if (current) $("hevc").hidden = false; });
 function closePlayer() {
@@ -154,16 +330,17 @@ $("del").addEventListener("click", async () => {
   refreshStatus();
 });
 
-// No stream in a hidden tab (saves the camera, network and CPU); resume when shown.
-let pausedHidden = false;
+// No stream in a hidden browser tab (saves the camera, network and CPU).
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && liveOn) { pausedHidden = true; liveOn = false; showLive(); }
-  else if (!document.hidden && pausedHidden) { pausedHidden = false; liveOn = true; showLive(); }
+  if (document.hidden) stopMove();
+  showLive();
 });
 
 $("day").value = isoDay(new Date());
 refreshStatus();
-showLive();
-loadDay();
+showTab();
 setInterval(refreshStatus, 15000);
-setInterval(() => { if (!current && $("day").value === isoDay(new Date())) loadDay(); }, 60000);
+setInterval(() => { if (tab() === "direct" && !document.hidden) refreshLight(); }, 15000);
+setInterval(() => {
+  if (tab() === "enregistrements" && !current && $("day").value === isoDay(new Date())) loadDay();
+}, 60000);
