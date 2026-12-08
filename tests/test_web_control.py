@@ -39,6 +39,15 @@ class FakeControl:
     def set_detection_light(self, enabled):
         self._do("detection", enabled)
 
+    def camera_settings(self):
+        self._do("settings")
+        return {"human": False, "vehicle": True, "led": True, "fast_live": False}
+
+    def set_camera_setting(self, key, value):
+        if key not in ("human", "vehicle", "led", "fast_live"):
+            raise ValueError(key)
+        self._do("set", key, value)
+
 def app_with(tmp_path, control, cfg=None, environ=LOCAL):
     cfg = cfg or Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
     return TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState(), control=control),
@@ -131,3 +140,26 @@ def test_no_control_503(tmp_path):
     app = app_with(tmp_path, None)
     app.get("/api/light", status=503)
     post(app, "/api/ptz", {"direction": "up"}, status=503)
+
+
+
+def test_camera_settings_get(ctx):
+    _, app = ctx
+    assert app.get("/api/camera-settings").json == {
+        "human": False, "vehicle": True, "led": True, "fast_live": False}
+
+
+def test_camera_setting_post(ctx):
+    ctl, app = ctx
+    post(app, "/api/camera-settings", {"human": True})
+    post(app, "/api/camera-settings", {"fast_live": False})
+    assert ctl.calls == [("set", "human", True), ("set", "fast_live", False)]
+
+
+def test_camera_setting_post_rejects_bad_body(ctx):
+    ctl, app = ctx
+    post(app, "/api/camera-settings", {"human": True, "led": False}, status=400)
+    post(app, "/api/camera-settings", {"siren": True}, status=400)
+    post(app, "/api/camera-settings", {"led": "off"}, status=400)
+    post(app, "/api/camera-settings", {}, status=400)
+    assert ctl.calls == []

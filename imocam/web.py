@@ -13,7 +13,7 @@ import bottle
 from . import __version__
 from .auth import COOKIE, SESSION_DAYS, WebAuth
 from .config import Config
-from .control import ControlError
+from .control import CAMERA_SETTINGS, ControlError
 from .index import ClipIndex
 from .live import QUALITIES, LiveBusy, LiveLimiter, RelayHub
 from .retention import remove_files
@@ -236,6 +236,24 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
             settings.update(body)
         except SettingsError as e:
             json_error(400, str(e))
+        return done()
+
+    @app.get("/api/camera-settings")
+    def camera_settings():
+        return run(control.camera_settings)
+
+    @app.post("/api/camera-settings")
+    def set_camera_setting():
+        try:
+            body = bottle.request.json
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or len(body) != 1
+                or next(iter(body)) not in CAMERA_SETTINGS
+                or not isinstance(next(iter(body.values())), bool)):
+            json_error(400, "un seul réglage caméra à la fois, vrai ou faux")
+        (key, value), = body.items()
+        run(lambda: control.set_camera_setting(key, value))
         return done()
 
     @app.get("/api/sdcard")

@@ -53,7 +53,7 @@ function showTab() {
   showLive();
   if (t === "direct") { refreshLight(); refreshNotify(); }
   else if (t === "enregistrements") loadDay();
-  else loadSettings();
+  else { loadSettings(); loadCameraSettings(); }
 }
 window.addEventListener("hashchange", showTab);
 
@@ -601,6 +601,32 @@ async function loadInfo() {
   } catch { rows[rows.length - 1][1] = "illisible (caméra injoignable)"; }
   show();
 }
+
+// Camera settings (Paramètres): always show what the camera really has.
+const camBoxes = () => document.querySelectorAll("#camera-settings [data-cam]");
+function camMsg(text) {
+  $("cam-msg").textContent = text || "";
+  $("cam-msg").hidden = !text;
+}
+async function loadCameraSettings(keepMsg = false) {
+  camBoxes().forEach((b) => { b.disabled = true; });
+  try {
+    const r = await api("/api/camera-settings");
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "caméra injoignable");
+    const s = await r.json();
+    camBoxes().forEach((b) => { b.checked = !!s[b.dataset.cam]; b.disabled = false; });
+    if (!keepMsg) camMsg("");
+  } catch (e) { camMsg(`Réglages caméra indisponibles : ${e.message}`); }
+}
+camBoxes().forEach((b) => b.addEventListener("change", async () => {
+  camBoxes().forEach((x) => { x.disabled = true; });
+  let failed = false;
+  try {
+    const r = await postJson("/api/camera-settings", { [b.dataset.cam]: b.checked });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "refusé");
+  } catch (e) { failed = true; camMsg(`Réglage non appliqué : ${e.message}`); }
+  loadCameraSettings(failed);
+}));
 
 // Direct tab shortcut for the detection notification (same setting as in Paramètres).
 async function refreshNotify() {
