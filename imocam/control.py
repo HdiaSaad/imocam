@@ -23,7 +23,9 @@ ON_SCHEME = "WhiteMode"
 FALLBACK_SCHEME = "AIMode"   # the camera's settings before imocam touched them
 FALLBACK_WHITE = "Auto"
 DIRECTIONS = {"up": 0, "down": 1, "left": 2, "right": 3}
-TRACKING = "LeSmartTrack"  # the camera follows what moves (IntelliTracker); off by default
+# The camera follows what moves (IntelliTracker). Read only: the camera refuses writes from
+# the local account ("Authority:check failure"), it is switched in the IMOU app.
+TRACKING = "LeSmartTrack"
 SPEED = 3          # 1-8; the camera coasts ~0.3 s after stop, so keep it moderate
 DEADMAN_S = 1.5    # stop a move the page has not confirmed for this long
 FAIL_PAUSE_S = 5.0     # after a failure, answer at once instead of logging in again
@@ -242,15 +244,6 @@ class CameraControl:
                     "total": sum(int(p.get("TotalBytes", 0)) for p in parts),
                     "used": sum(int(p.get("UsedBytes", 0)) for p in parts)}
         return self._call(read)
-
-    def set_tracking(self, enabled: bool) -> None:
-        """Only ever called on the owner's request: imocam never enables tracking itself."""
-        def toggle(c):
-            table = c.get_config(TRACKING)
-            table["Enable"] = bool(enabled)
-            c.set_config(TRACKING, table)
-            log.info("motion tracking %s", "enabled" if enabled else "disabled")
-        self._call(toggle)
 
     def set_detection_light(self, enabled: bool) -> None:
         def toggle(c):

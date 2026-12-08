@@ -159,13 +159,10 @@ def test_tracking_unknown_when_camera_lacks_it(tmp_path):
     assert ctl.light_state() == {"on": False, "detection": False, "tracking": None}
 
 
-def test_set_tracking_keeps_other_keys(tmp_path):
-    ctl, cam = make(tmp_path)
-    cam.configs["LeSmartTrack"] = {"Enable": False, "X": 1}
-    ctl.set_tracking(True)
-    assert cam.configs["LeSmartTrack"] == {"Enable": True, "X": 1}
-    ctl.set_tracking(False)
-    assert cam.configs["LeSmartTrack"] == {"Enable": False, "X": 1}
+def test_imocam_has_no_way_to_switch_tracking():
+    # The camera refuses LeSmartTrack writes from the local account
+    # ("Authority:check failure"): tracking is switched in the IMOU app only.
+    assert not hasattr(CameraControl, "set_tracking")
 
 
 def test_reconnects_once_then_errors(tmp_path):

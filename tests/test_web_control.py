@@ -39,10 +39,6 @@ class FakeControl:
     def set_detection_light(self, enabled):
         self._do("detection", enabled)
 
-    def set_tracking(self, enabled):
-        self._do("tracking", enabled)
-
-
 def app_with(tmp_path, control, cfg=None, environ=LOCAL):
     cfg = cfg or Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
     return TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState(), control=control),
@@ -100,12 +96,9 @@ def test_detection_toggle(ctx):
     assert ctl.calls == [("detection", True), ("detection", False)]
 
 
-def test_tracking_toggle(ctx):
-    ctl, app = ctx
-    post(app, "/api/tracking", {"enabled": True})
-    post(app, "/api/tracking", {"enabled": False})
-    post(app, "/api/tracking", {"enabled": 1}, status=400)
-    assert ctl.calls == [("tracking", True), ("tracking", False)]
+def test_no_tracking_switch_route(ctx):
+    _, app = ctx
+    post(app, "/api/tracking", {"enabled": True}, status=404)
 
 
 def test_camera_unreachable_502(tmp_path):

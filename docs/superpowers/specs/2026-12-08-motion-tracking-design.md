@@ -30,3 +30,10 @@ from imocam: it runs only when they enable it, off by default.
   hint: "La caméra tourne seule pour suivre ce qui bouge. Les flèches restent utilisables."
 - Arrow buttons stay usable while tracking (owner's call accepted: my proposal).
 - Return to position after tracking: left to the camera; observed in the real test.
+
+## Outcome (real camera, 2026-12-08)
+Writing `LeSmartTrack` is refused by the camera for the local admin account, even a
+same-value write, through both CLIENT_SetNewDevConfig (sdk 0x80000019, NET_NOT_AUTHORIZED)
+and configManager.setConfig over RPC ("Authority:check failure"); MotionDetect writes
+work. Owner chose: show the state read-only ("Suivi de mouvement : actif / inactif"),
+switched in the IMOU app. The cloud API route was rejected (imocam works without the cloud).
