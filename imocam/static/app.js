@@ -90,8 +90,16 @@ async function startStream(quality) {
   liveAbort = ctl;
   const url = `/live/${quality}.mp4?t=${Date.now()}`;
   try {
-    await playMse(url, $("live"), ctl.signal);
-    if (!ctl.signal.aborted) liveFailed(); // the stream ended by itself
+    const played = await playMse(url, $("live"), ctl.signal);
+    if (ctl.signal.aborted) return;
+    if (!played) { liveFailed(); return; } // the camera sent nothing
+    // The stream ended after playing (server restarted it, or this viewer fell too far
+    // behind): reconnect once; a reconnect that brings no video shows the error instead.
+    setTimeout(() => {
+      if (liveAbort !== ctl || liveShown !== quality) return; // the owner changed something
+      stopStream();
+      startStream(quality);
+    }, 1000);
   } catch (e) {
     if (ctl.signal.aborted) return;
     if (e.message === "no-mse") { // old browsers / iPhone: plain progressive playback
@@ -127,7 +135,8 @@ function codecFromInit(d) {
 
 // Low-latency live: read the stream as fast as it arrives (a plain <video src> lets
 // the browser fall behind by a minute or more), feed it to MediaSource and always
-// play the newest frame. Resolves when the stream ends; throws "no-mse" if unsupported.
+// play the newest frame. Resolves when the stream ends, with true if video arrived after
+// the init segment; throws "no-mse" if unsupported.
 async function playMse(url, video, signal) {
   if (!window.MediaSource) throw new Error("no-mse");
   const resp = await api(url, { signal });
@@ -137,7 +146,7 @@ async function playMse(url, video, signal) {
   let head = new Uint8Array(0), initEnd = -1;
   while (initEnd < 0) {
     const { done, value } = await reader.read();
-    if (done) return;
+    if (done) return false;
     const merged = new Uint8Array(head.length + value.length);
     merged.set(head); merged.set(value, head.length); head = merged;
     for (let off = 0; off + 8 <= head.length;) {
@@ -158,6 +167,7 @@ async function playMse(url, video, signal) {
   video.src = URL.createObjectURL(ms);
   await new Promise((r) => ms.addEventListener("sourceopen", r, { once: true }));
   const sb = ms.addSourceBuffer(mime);
+  let played = head.length > initEnd;
   const queue = [head];
   const pump = () => {
     if (sb.updating || !queue.length || ms.readyState !== "open") return;
@@ -185,7 +195,8 @@ async function playMse(url, video, signal) {
   pump();
   for (;;) {
     const { done, value } = await reader.read();
-    if (done || signal.aborted) return;
+    if (done || signal.aborted) return played;
+    played = true;
     queue.push(value);
     pump();
   }
