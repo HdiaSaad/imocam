@@ -54,6 +54,24 @@ def light_on_tables(scheme: list, lighting: list) -> tuple[list, list]:
     return scheme, lighting
 
 
+CAMERA_SETTINGS = ("human", "vehicle", "led", "fast_live")
+SLOW_GOP_SECONDS = 4  # the camera's own keyframe interval (48 @ 12 fps, 60 @ 15 fps)
+
+
+def _one(table):
+    """Configs come as one table or as a per-channel list: channel 0 is this camera."""
+    return table[0] if isinstance(table, list) else table
+
+
+def _videos(encode):
+    """Every main / extra stream's Video settings that carry FPS and GOP."""
+    for fmt in ("MainFormat", "ExtraFormat"):
+        for entry in _one(encode).get(fmt) or []:
+            v = entry.get("Video") or {}
+            if "FPS" in v and "GOP" in v:
+                yield v
+
+
 class CameraControl:
     def __init__(self, open_client: Callable[[], object], data_dir: Path,
                  clock: Callable[[], float] = time.monotonic):
@@ -244,6 +262,44 @@ class CameraControl:
                     "total": sum(int(p.get("TotalBytes", 0)) for p in parts),
                     "used": sum(int(p.get("UsedBytes", 0)) for p in parts)}
         return self._call(read)
+
+    # -- camera settings panel (Paramètres) ------------------------------------------
+
+    def camera_settings(self) -> dict:
+        """What the camera has now: human / vehicle detection, status LED, fast live start."""
+        def read(c):
+            smart = _one(c.get_config("SmartMotionDetect"))
+            return {"human": bool(smart["ObjectTypes"].get("Human")),
+                    "vehicle": bool(smart["ObjectTypes"].get("Vehicle")),
+                    "led": bool(_one(c.get_config("LightGlobal")).get("Enable")),
+                    "fast_live": all(v["GOP"] <= v["FPS"] for v in _videos(c.get_config("Encode")))}
+        return self._call(read)
+
+    def set_camera_setting(self, key: str, value: bool) -> None:
+        """Only on the owner's request; every other key of the config is kept."""
+        if key not in CAMERA_SETTINGS:
+            raise ValueError(f"unknown camera setting {key!r}")
+        value = bool(value)
+
+        def write(c):
+            if key in ("human", "vehicle"):
+                table = c.get_config("SmartMotionDetect")
+                smart = _one(table)
+                smart["ObjectTypes"]["Human" if key == "human" else "Vehicle"] = value
+                smart["Enable"] = bool(smart["ObjectTypes"].get("Human")
+                                       or smart["ObjectTypes"].get("Vehicle"))
+                c.set_config("SmartMotionDetect", table)
+            elif key == "led":
+                table = c.get_config("LightGlobal")
+                _one(table)["Enable"] = value
+                c.set_config("LightGlobal", table)
+            else:  # fast_live: a keyframe every second instead of every 4 s
+                table = c.get_config("Encode")
+                for v in _videos(table):
+                    v["GOP"] = v["FPS"] * (1 if value else SLOW_GOP_SECONDS)
+                c.set_config("Encode", table)
+            log.info("camera setting %s -> %s", key, value)
+        self._call(write)
 
     def set_detection_light(self, enabled: bool) -> None:
         def toggle(c):

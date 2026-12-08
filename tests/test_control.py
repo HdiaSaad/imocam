@@ -379,3 +379,65 @@ def test_recent_clips_lists_without_writing(tmp_path):
     ctl, cam = make(tmp_path, Q())
     a, b = datetime(2026, 12, 5, 2), datetime(2026, 12, 5, 3)
     assert ctl.recent_clips(a, b) == ["clip"] and calls == [(a, b)] and cam.sets == []
+
+
+# --- camera settings panel -----------------------------------------------------
+
+SMART = {"Enable": False, "Sensitivity": "High", "ObjectTypes": {"Human": False, "Vehicle": False},
+         "EventHandler": {"LightingLink": {"Enable": False}, "VoiceEnable": False}}
+
+
+def encode(main_gop=48, sub_gop=60):
+    return [{"MainFormat": [{"Video": {"FPS": 12, "GOP": main_gop, "BitRate": 1536}, "AudioEnable": False}],
+             "ExtraFormat": [{"Video": {"FPS": 15, "GOP": sub_gop, "BitRate": 512}},
+                             {"Video": {"FPS": 15, "GOP": sub_gop}}],
+             "SnapFormat": [{"Video": {"Width": 1920}}]}]
+
+
+def settings_cam():
+    cam = FakeCam()
+    cam.configs.update({"SmartMotionDetect": copy.deepcopy(SMART), "LightGlobal": {"Enable": True},
+                        "Encode": encode()})
+    return cam
+
+
+def test_camera_settings_read(tmp_path):
+    ctl, _ = make(tmp_path, settings_cam())
+    assert ctl.camera_settings() == {"human": False, "vehicle": False, "led": True, "fast_live": False}
+
+
+def test_human_vehicle_enable_follows_either(tmp_path):
+    ctl, cam = make(tmp_path, settings_cam())
+    ctl.set_camera_setting("human", True)
+    ctl.set_camera_setting("vehicle", True)
+    ctl.set_camera_setting("human", False)
+    smart = cam.configs["SmartMotionDetect"]
+    assert smart["Enable"] is True and smart["ObjectTypes"] == {"Human": False, "Vehicle": True}
+    assert smart["Sensitivity"] == "High" and smart["EventHandler"] == SMART["EventHandler"]
+    ctl.set_camera_setting("vehicle", False)
+    assert cam.configs["SmartMotionDetect"] == SMART
+    assert ctl.camera_settings()["human"] is False
+
+
+def test_led_toggle_keeps_other_keys(tmp_path):
+    ctl, cam = make(tmp_path, settings_cam())
+    cam.configs["LightGlobal"] = {"Enable": True, "Other": 3}
+    ctl.set_camera_setting("led", False)
+    assert cam.configs["LightGlobal"] == {"Enable": False, "Other": 3}
+    assert ctl.camera_settings()["led"] is False
+
+
+def test_fast_live_sets_gop_to_fps_and_back(tmp_path):
+    ctl, cam = make(tmp_path, settings_cam())
+    ctl.set_camera_setting("fast_live", True)
+    assert cam.configs["Encode"] == encode(main_gop=12, sub_gop=15)
+    assert ctl.camera_settings()["fast_live"] is True
+    ctl.set_camera_setting("fast_live", False)
+    assert cam.configs["Encode"] == encode()  # back to 4 s: 48 @ 12 fps, 60 @ 15 fps
+
+
+def test_unknown_camera_setting_rejected(tmp_path):
+    ctl, cam = make(tmp_path, settings_cam())
+    with pytest.raises(ValueError):
+        ctl.set_camera_setting("siren", True)
+    assert cam.sets == []
