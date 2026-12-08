@@ -1,6 +1,10 @@
+import queue
+import time
+
 from imocam import live
 from imocam.config import Config
-from imocam.live import LiveBusy, LiveLimiter, live_command
+from imocam.live import LiveBusy, LiveLimiter, LiveRelay, live_command
+from tests.fmp4_helpers import INIT, frag
 
 
 def test_live_command_copies_without_reencode():
@@ -28,33 +32,6 @@ def test_limiter_refuses_beyond_max():
         pass
 
 
-def test_stream_live_kills_ffmpeg_when_viewer_leaves(monkeypatch):
-    class FakeProc:
-        def __init__(self):
-            self.stdout = self
-            self.killed = False
-            self.chunks = [b"a", b"b", b"c"]
-
-        def read1(self, n):  # read() would wait for a full 64 KiB: latency
-            return self.chunks.pop(0) if self.chunks else b""
-
-        def poll(self):
-            return None if not self.killed else 0
-
-        def kill(self):
-            self.killed = True
-
-        def wait(self, timeout=None):
-            return 0
-
-    proc = FakeProc()
-    monkeypatch.setattr(live.subprocess, "Popen", lambda *a, **k: proc)
-    gen = live.stream_live(Config(camera_ip="x", password="p"), "sub", LiveLimiter())
-    assert next(gen) == b"a"
-    gen.close()  # browser disconnected
-    assert proc.killed
-
-
 def test_sub_stream_cleans_h264_parameter_sets():
     # This camera pads SPS/PPS with zero bytes; without h264_metadata the MP4 is unplayable.
     cmd = live_command(Config(camera_ip="192.168.1.12", password="pw"), "sub")
@@ -76,3 +53,147 @@ def test_live_command_is_low_latency():
     i = cmd.index("-i")
     assert cmd[cmd.index("-fflags") + 1] == "nobuffer" and cmd.index("-fflags") < i
     assert "frag_every_frame" in cmd[cmd.index("-movflags") + 1]
+
+
+# ---- shared relay -------------------------------------------------------------------
+
+class FakeProc:
+    """ffmpeg stand-in: serves pushed chunks, b"" = end of output."""
+
+    def __init__(self, chunks=()):
+        self.stdout = self
+        self.q = queue.Queue()
+        for c in chunks:
+            self.q.put(c)
+        self.killed = False
+
+    def read1(self, n):
+        return self.q.get()
+
+    def kill(self):
+        self.killed = True
+        self.q.put(b"")
+
+    def poll(self):
+        return 0 if self.killed else None
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class FakePopen:
+    def __init__(self, make=lambda: FakeProc([INIT])):
+        self.make, self.procs = make, []
+
+    def __call__(self, *a, **k):
+        self.procs.append(self.make())
+        return self.procs[-1]
+
+
+def wait_until(cond, timeout=2.0):
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+FRAGS = [frag(True, 1), frag(False, 2), frag(False, 3), frag(True, 4), frag(False, 5)]
+
+
+def take(gen, n):
+    return [next(gen) for _ in range(n)]
+
+
+def test_second_viewer_shares_one_ffmpeg():
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    a, b = relay.subscribe(), relay.subscribe()
+    assert take(a, 2) == [INIT, FRAGS[0]] and take(b, 2) == [INIT, FRAGS[0]]
+    assert len(popen.procs) == 1
+    relay.stop()
+
+
+def test_late_viewer_starts_at_last_keyframe():
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    a = relay.subscribe()
+    assert take(a, 2) == [INIT, FRAGS[0]]
+    for f in FRAGS[1:]:
+        popen.procs[0].q.put(f)
+    assert take(a, 4) == FRAGS[1:]
+    b = relay.subscribe()
+    assert take(b, 3) == [INIT, FRAGS[3], FRAGS[4]]
+    relay.stop()
+
+
+def test_fragments_before_first_keyframe_are_skipped():
+    popen = FakePopen(lambda: FakeProc([INIT, frag(False, 9), FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    assert take(relay.subscribe(), 2) == [INIT, FRAGS[0]]
+    relay.stop()
+
+
+def test_viewer_back_within_grace_reuses_ffmpeg():
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen, grace_s=0.3)
+    a = relay.subscribe()
+    take(a, 2)
+    a.close()
+    time.sleep(0.05)
+    b = relay.subscribe()
+    assert take(b, 2) == [INIT, FRAGS[0]]
+    time.sleep(0.4)  # the cancelled grace timer must not kill it
+    assert len(popen.procs) == 1 and not popen.procs[0].killed
+    relay.stop()
+
+
+def test_ffmpeg_stops_after_grace():
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen, grace_s=0.05)
+    a = relay.subscribe()
+    take(a, 2)
+    a.close()
+    wait_until(lambda: popen.procs[0].killed and not relay.running)
+    take(relay.subscribe(), 2)
+    assert len(popen.procs) == 2
+    relay.stop()
+
+
+def test_camera_unreachable_ends_quickly():
+    popen = FakePopen(lambda: FakeProc([b""]))
+    relay = LiveRelay(["ffmpeg"], popen=popen, start_timeout=0.5)
+    t0 = time.monotonic()
+    assert list(relay.subscribe()) == []
+    assert time.monotonic() - t0 < 1.0
+    assert list(relay.subscribe()) == [] and len(popen.procs) == 2
+
+
+def test_start_timeout_when_camera_sends_nothing():
+    popen = FakePopen(lambda: FakeProc([INIT]))  # connected, never a keyframe
+    relay = LiveRelay(["ffmpeg"], popen=popen, start_timeout=0.2, grace_s=0.05)
+    assert list(relay.subscribe()) == []
+    wait_until(lambda: popen.procs[0].killed)
+
+
+def test_ffmpeg_death_ends_all_viewers():
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    a, b = relay.subscribe(), relay.subscribe()
+    take(a, 2), take(b, 2)
+    popen.procs[0].q.put(b"")  # camera gone: ffmpeg exits
+    assert list(a) == [] and list(b) == []
+    wait_until(lambda: not relay.running)
+
+
+def test_slow_viewer_dropped_others_continue(monkeypatch):
+    monkeypatch.setattr(live, "VIEWER_QUEUE_MAX", 2)
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    a, b = relay.subscribe(), relay.subscribe()
+    take(a, 2), take(b, 2)
+    proc = popen.procs[0]
+    for f in FRAGS[1:]:  # b keeps up, a never reads
+        proc.q.put(f)
+        assert next(b) == f
+    assert len(list(a)) <= 2  # what was queued before the drop, then the end
+    relay.stop()

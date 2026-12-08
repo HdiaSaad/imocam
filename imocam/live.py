@@ -1,23 +1,34 @@
 """Live view: ffmpeg copies the camera's RTSP stream (no re-encode) into fragmented MP4
 that the browser plays directly, served through imocam's own web server.
 
+One ffmpeg per quality is shared by every viewer (LiveRelay): the camera only serves a
+few streams at once. The relay keeps the fragments since the last keyframe so a viewer
+who joins or comes back sees an image at once, and keeps the camera stream for
+LIVE_GRACE_S after the last viewer left (switching windows does not restart it).
+
 No separate relay process or API is exposed: the stream is only reachable through the
 web app, which rejects foreign Host/Origin headers.
 """
 from __future__ import annotations
 
 import logging
+import queue
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .config import Config, rtsp_url
+from .fmp4 import FragmentAssembler, is_keyframe
 
 log = logging.getLogger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 QUALITIES = {"sub": 1, "main": 0}
 CHUNK = 64 * 1024
+LIVE_GRACE_S = 60.0       # keep the camera stream this long after the last viewer left
+VIEWER_QUEUE_MAX = 300    # fragments (~10-20 s of video) a viewer may lag before being dropped
+START_TIMEOUT_S = 10.0    # wait this long for the first image (keyframes come every ~4 s)
 
 
 class LiveBusy(Exception):
@@ -55,21 +66,157 @@ def live_command(cfg: Config, quality: str) -> list[str]:
             "-movflags", "frag_every_frame+empty_moov+default_base_moof", "pipe:1"]
 
 
-def stream_live(cfg: Config, quality: str, limiter: LiveLimiter) -> Iterator[bytes]:
-    """Yields MP4 bytes until the viewer disconnects (generator closed) or the camera
-    stream ends; ffmpeg is always killed afterwards."""
-    with limiter.slot():
-        proc = subprocess.Popen(live_command(cfg, quality), stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
-        log.info("live view started (%s)", quality)
+class _Viewer:
+    def __init__(self, items: list[bytes]):
+        self.q: queue.Queue = queue.Queue()
+        for item in items:
+            self.q.put(item)
+        self.size = len(items)
+        self.max = VIEWER_QUEUE_MAX
+
+    def offer(self, item: bytes) -> bool:
+        """Queue a fragment; False (and end of stream queued) if the viewer lags too far."""
+        if self.size >= self.max:
+            self.q.put(None)
+            return False
+        self.size += 1
+        self.q.put(item)
+        return True
+
+
+class LiveRelay:
+    """One ffmpeg feeding any number of viewers (see the module docstring)."""
+
+    def __init__(self, command: list[str], grace_s: float = LIVE_GRACE_S,
+                 popen: Callable = subprocess.Popen, start_timeout: float = START_TIMEOUT_S,
+                 name: str = "live"):
+        self.command = list(command)
+        self._grace_s, self._popen = grace_s, popen
+        self._start_timeout, self._name = start_timeout, name
+        self._cond = threading.Condition()
+        self._proc = None
+        self._run = 0                  # incremented at each ffmpeg start
+        self._init = b""
+        self._gop: list[bytes] = []    # fragments since the last keyframe
+        self._viewers: list[_Viewer] = []
+        self._timer: threading.Timer | None = None
+
+    @property
+    def running(self) -> bool:
+        with self._cond:
+            return self._proc is not None
+
+    def subscribe(self) -> Iterator[bytes]:
+        viewer = None
+        try:
+            with self._cond:
+                self._cancel_timer()
+                if self._proc is None:
+                    self._start()
+                run, deadline = self._run, time.monotonic() + self._start_timeout
+                while not (self._init and self._gop):
+                    left = deadline - time.monotonic()
+                    if self._run != run or self._proc is None or left <= 0:
+                        if left <= 0:
+                            log.warning("live %s: no image from the camera", self._name)
+                        self._arm_timer_if_idle()
+                        return
+                    self._cond.wait(left)
+                viewer = _Viewer([self._init, *self._gop])
+                self._viewers.append(viewer)
+            while True:
+                item = viewer.q.get()
+                if item is None:
+                    return
+                viewer.size -= 1
+                yield item
+        finally:
+            if viewer is not None:
+                with self._cond:
+                    if viewer in self._viewers:
+                        self._viewers.remove(viewer)
+                    self._arm_timer_if_idle()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._cancel_timer()
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+
+    # -- internals (called with the lock held unless noted) ---------------------------
+
+    def _start(self) -> None:
+        self._proc = self._popen(self.command, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        self._run += 1
+        self._init, self._gop = b"", []
+        threading.Thread(target=self._read, args=(self._proc, self._run),
+                         name=f"live-{self._name}", daemon=True).start()
+        log.info("live %s started", self._name)
+
+    def _read(self, proc, run: int) -> None:  # reader thread, without the lock
+        assembler = FragmentAssembler()
         try:
             while True:
                 data = proc.stdout.read1(CHUNK)  # whatever is ready: no added latency
                 if not data:
                     break
-                yield data
+                with self._cond:
+                    for kind, item in assembler.feed(data):
+                        self._publish(kind, item)
+        except Exception:
+            log.exception("live %s: reading ffmpeg failed", self._name)
         finally:
             if proc.poll() is None:
                 proc.kill()
-            proc.wait(5)
-            log.info("live view stopped (%s)", quality)
+            try:
+                proc.wait(5)
+            except Exception:
+                pass
+            with self._cond:
+                if self._run == run:
+                    self._proc = None
+                    self._init, self._gop = b"", []
+                    self._cancel_timer()
+                for v in self._viewers:
+                    v.q.put(None)
+                self._viewers.clear()
+                self._cond.notify_all()
+            log.info("live %s stopped", self._name)
+
+    def _publish(self, kind: str, item: bytes) -> None:
+        if kind == "init":
+            self._init = item
+            return
+        if is_keyframe(item):
+            self._gop = [item]
+        elif self._gop:
+            self._gop.append(item)
+        else:
+            return  # a viewer must start on a keyframe
+        self._viewers = [v for v in self._viewers if v.offer(item)]
+        self._cond.notify_all()
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _arm_timer_if_idle(self) -> None:
+        if self._viewers or self._proc is None or self._timer is not None:
+            return
+        timer = threading.Timer(self._grace_s, self._grace_expired)
+        timer.daemon = True
+        self._timer = timer
+        timer.start()
+
+    def _grace_expired(self) -> None:  # timer thread
+        with self._cond:
+            if self._timer is None or self._viewers:
+                return
+            self._timer = None
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            log.info("live %s: no viewer for %.0f s, stopping", self._name, self._grace_s)
+            proc.kill()
