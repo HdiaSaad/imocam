@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import subprocess
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -15,12 +17,14 @@ from .control import CameraControl
 from .dahua import CameraError, DahuaClient
 from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
-from .instance import acquire_instance_lock
+from .instance import acquire_instance_lock, wait_for_instance_lock
+from .live import RelayHub
 from .logsetup import setup_logging
 from .notify import DetectionWatcher, detection_toast
 from .settings import Settings
 from .state import ServiceState
 from .sync import run_cycle
+from .tray import Tray, restart_argv
 from .web import make_app
 
 log = logging.getLogger("imocam")
@@ -88,17 +92,51 @@ def make_control(cfg, state: ServiceState, watchdog: bool = True) -> CameraContr
     return control
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="imocam")
     ap.add_argument("--config", default="config.toml")
-    args = ap.parse_args(argv)
+    ap.add_argument("--wait-lock", type=float, default=0,
+                    help="seconds to wait for a previous imocam to exit (restart)")
+    return ap.parse_args(argv)
+
+
+def shutdown(stop: threading.Event, hub, tray, server, hard_exit_after: float | None = 5.0) -> None:
+    """Quit from the tray: nothing (sync, ffmpeg, web server) may keep running."""
+    log.info("quitting")
+    stop.set()
+    for step in (hub.stop_all, tray.stop, server.close):
+        try:
+            step()
+        except Exception:
+            log.exception("shutdown step failed")
+    if hard_exit_after is not None:  # whatever hangs, the process ends
+        t = threading.Timer(hard_exit_after, os._exit, args=(0,))
+        t.daemon = True
+        t.start()
+
+
+def make_server(app, cfg):
+    try:
+        return waitress.create_server(app, listen=listen_addresses(cfg), threads=WEB_THREADS,
+                                      _quiet=True)
+    except OSError as e:  # LAN IP not present (network down, IP changed)
+        if not cfg.lan_ip:
+            raise
+        log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
+        return waitress.create_server(app, listen=listen_addresses(replace(cfg, lan_ip="")),
+                                      threads=WEB_THREADS, _quiet=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     try:
         cfg = load_config(Path(args.config))
     except ConfigError as e:
         print(f"imocam: {e}")
         return 2
 
-    lock = acquire_instance_lock(cfg.data_dir)
+    lock = (wait_for_instance_lock(cfg.data_dir, args.wait_lock) if args.wait_lock
+            else acquire_instance_lock(cfg.data_dir))
     if lock is None:
         print(f"imocam is already running (see http://127.0.0.1:{cfg.web_port})")
         return 1
@@ -112,22 +150,38 @@ def main(argv: list[str] | None = None) -> int:
     control = make_control(cfg, state)
     DetectionWatcher(control.recent_clips, lambda clip: detection_toast(clip, cfg.web_port),
                      lambda: settings.config().notify_on_detection).start()
+    hub = RelayHub()
     app = make_app(cfg, index, state,
                    verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port),
-                   control=control, settings=settings)
-    listen = listen_addresses(cfg)
-    log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
+                   control=control, settings=settings, live_hub=hub)
+    server = make_server(app, cfg)
+    log.info("imocam on %s", " ".join(f"http://{a}" for a in listen_addresses(cfg).split()))
+
+    tray = None
+
+    def quit_app():
+        shutdown(stop, hub, tray, server)
+
+    def restart_app():
+        log.info("restarting")
+        subprocess.Popen(restart_argv(Path(args.config)), close_fds=True,
+                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW)
+        quit_app()
+
+    tray = Tray(f"http://127.0.0.1:{cfg.web_port}", state,
+                lambda: settings.config().notify_on_detection,
+                lambda on: settings.update({"notify_on_detection": on}),
+                restart=restart_app, quit=quit_app)
+    tray.start()
     try:
-        try:
-            waitress.serve(app, listen=listen, threads=WEB_THREADS, _quiet=True)
-        except OSError as e:  # LAN IP not present (network down, IP changed)
-            if not cfg.lan_ip:
-                raise
-            log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
-            waitress.serve(app, listen=listen_addresses(replace(cfg, lan_ip="")),
-                           threads=WEB_THREADS, _quiet=True)
+        server.run()
+    except Exception:  # closing the sockets from the tray can surface here
+        if not stop.is_set():
+            raise
     finally:
         stop.set()
+        hub.stop_all()
+        tray.stop()
     return 0
 
 

@@ -69,3 +69,26 @@ def test_web_server_has_threads_for_live_viewers():
     # Each live viewer holds a server thread for the whole stream.
     from imocam.__main__ import WEB_THREADS
     assert WEB_THREADS >= 32
+
+
+def test_shutdown_stops_everything():
+    import threading
+    from imocam.__main__ import shutdown
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, attr):
+            return lambda: calls.append((self.name, attr))
+    stop = threading.Event()
+    shutdown(stop, Rec("hub"), Rec("tray"), Rec("server"), hard_exit_after=None)
+    assert stop.is_set()
+    assert calls == [("hub", "stop_all"), ("tray", "stop"), ("server", "close")]
+
+
+def test_wait_lock_option():
+    from imocam.__main__ import parse_args
+    assert parse_args([]).wait_lock == 0
+    assert parse_args(["--wait-lock", "20"]).wait_lock == 20
