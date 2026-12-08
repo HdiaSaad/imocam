@@ -25,6 +25,7 @@ from .web import make_app
 
 log = logging.getLogger("imocam")
 FULL_SCAN_EVERY = timedelta(hours=1)
+WEB_THREADS = 32  # each live viewer holds one for the whole stream
 
 
 def needs_full_scan(last_full: datetime | None, now: datetime, backlog: int = 0) -> bool:
@@ -118,13 +119,13 @@ def main(argv: list[str] | None = None) -> int:
     log.info("imocam on %s", " ".join(f"http://{a}" for a in listen.split()))
     try:
         try:
-            waitress.serve(app, listen=listen, threads=8, _quiet=True)
+            waitress.serve(app, listen=listen, threads=WEB_THREADS, _quiet=True)
         except OSError as e:  # LAN IP not present (network down, IP changed)
             if not cfg.lan_ip:
                 raise
             log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
             waitress.serve(app, listen=listen_addresses(replace(cfg, lan_ip="")),
-                           threads=8, _quiet=True)
+                           threads=WEB_THREADS, _quiet=True)
     finally:
         stop.set()
     return 0

@@ -192,10 +192,11 @@ def test_slow_viewer_dropped_others_continue(monkeypatch):
     a, b = relay.subscribe(), relay.subscribe()
     take(a, 2), take(b, 2)
     proc = popen.procs[0]
-    for f in FRAGS[1:]:  # b keeps up, a never reads
+    more = FRAGS[1:] + [frag(False, 6), frag(False, 7)]  # > a's cached start + 2
+    for f in more:  # b keeps up, a never reads
         proc.q.put(f)
         assert next(b) == f
-    assert len(list(a)) <= 2  # what was queued before the drop, then the end
+    assert len(list(a)) <= 4  # what was queued before the drop, then the end
     relay.stop()
 
 
@@ -226,3 +227,44 @@ def test_hub_replaces_relay_when_ip_changes():
     list(hub.stream(Config(camera_ip="192.168.1.20", password="pw"), "sub"))
     assert len(made) == 2 and made[0].stopped and not made[1].stopped
     assert any("192.168.1.20" in a for a in made[1].command)
+
+
+def test_long_gop_does_not_drop_new_viewer(monkeypatch):
+    # The cached GOP is not "lag": a viewer joining a long GOP must keep receiving.
+    monkeypatch.setattr(live, "VIEWER_QUEUE_MAX", 2)
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen)
+    a = relay.subscribe()
+    take(a, 2)
+    for f in FRAGS[1:3]:
+        popen.procs[0].q.put(f)
+        assert next(a) == f
+    b = relay.subscribe()
+    assert next(b) == INIT  # joined; the cached GOP is still queued for b
+    late = frag(False, 7)
+    popen.procs[0].q.put(late)
+    assert next(a) == late
+    assert take(b, 4) == [*FRAGS[:3], late]
+    relay.stop()
+
+
+def test_gop_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(live, "GOP_MAX", 3)
+    popen = FakePopen(lambda: FakeProc([INIT, FRAGS[0]]))
+    relay = LiveRelay(["ffmpeg"], popen=popen, start_timeout=0.3)
+    a = relay.subscribe()
+    take(a, 2)
+    for f in FRAGS[1:3]:
+        popen.procs[0].q.put(f)
+        next(a)
+    popen.procs[0].q.put(frag(False, 8))  # 4th fragment without a keyframe: cache dropped
+    next(a)
+    assert list(relay.subscribe()) == []  # nothing to start on until the next keyframe
+    relay.stop()
+
+
+def test_start_timeout_kills_ffmpeg_at_once():
+    popen = FakePopen(lambda: FakeProc([INIT]))  # connected, never a keyframe
+    relay = LiveRelay(["ffmpeg"], popen=popen, start_timeout=0.2, grace_s=60)
+    assert list(relay.subscribe()) == []
+    wait_until(lambda: popen.procs[0].killed and not relay.running, timeout=1.0)

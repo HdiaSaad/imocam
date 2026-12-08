@@ -29,6 +29,7 @@ CHUNK = 64 * 1024
 LIVE_GRACE_S = 60.0       # keep the camera stream this long after the last viewer left
 VIEWER_QUEUE_MAX = 300    # fragments (~10-20 s of video) a viewer may lag before being dropped
 START_TIMEOUT_S = 10.0    # wait this long for the first image (keyframes come every ~4 s)
+GOP_MAX = 600             # fragments cached at most; beyond, wait for the next keyframe
 
 
 class LiveBusy(Exception):
@@ -71,15 +72,13 @@ class _Viewer:
         self.q: queue.Queue = queue.Queue()
         for item in items:
             self.q.put(item)
-        self.size = len(items)
-        self.max = VIEWER_QUEUE_MAX
+        self.max = len(items) + VIEWER_QUEUE_MAX  # the cached start is not lag
 
     def offer(self, item: bytes) -> bool:
         """Queue a fragment; False (and end of stream queued) if the viewer lags too far."""
-        if self.size >= self.max:
+        if self.q.qsize() >= self.max:
             self.q.put(None)
             return False
-        self.size += 1
         self.q.put(item)
         return True
 
@@ -116,10 +115,13 @@ class LiveRelay:
                 run, deadline = self._run, time.monotonic() + self._start_timeout
                 while not (self._init and self._gop):
                     left = deadline - time.monotonic()
-                    if self._run != run or self._proc is None or left <= 0:
-                        if left <= 0:
-                            log.warning("live %s: no image from the camera", self._name)
-                        self._arm_timer_if_idle()
+                    if self._run != run or self._proc is None:
+                        return
+                    if left <= 0:
+                        log.warning("live %s: no image from the camera", self._name)
+                        if not self._viewers:  # a stuck ffmpeg: let the next viewer retry
+                            self._cancel_timer()
+                            self._proc.kill()
                         return
                     self._cond.wait(left)
                 viewer = _Viewer([self._init, *self._gop])
@@ -128,7 +130,6 @@ class LiveRelay:
                 item = viewer.q.get()
                 if item is None:
                     return
-                viewer.size -= 1
                 yield item
         finally:
             if viewer is not None:
@@ -193,8 +194,9 @@ class LiveRelay:
             self._gop = [item]
         elif self._gop:
             self._gop.append(item)
-        else:
-            return  # a viewer must start on a keyframe
+            if len(self._gop) > GOP_MAX:
+                self._gop = []  # new viewers wait for the next keyframe
+        # viewers already watching started on a keyframe: they get every fragment
         self._viewers = [v for v in self._viewers if v.offer(item)]
         self._cond.notify_all()
 

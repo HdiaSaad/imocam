@@ -63,3 +63,9 @@ def test_sync_loop_reads_settings_each_cycle(tmp_path, monkeypatch):
             waits.append(s)
     m.sync_loop(settings, None, ServiceState(), Stop())
     assert seen == [10, 33] and waits == [45, 45]
+
+
+def test_web_server_has_threads_for_live_viewers():
+    # Each live viewer holds a server thread for the whole stream.
+    from imocam.__main__ import WEB_THREADS
+    assert WEB_THREADS >= 32

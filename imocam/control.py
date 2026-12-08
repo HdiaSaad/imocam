@@ -80,7 +80,7 @@ class CameraControl:
 
         Requests never pile up behind an unreachable camera: they wait at most
         BUSY_TIMEOUT_S for the lock, and for FAIL_PAUSE_S after a failure they get an
-        answer at once instead of trying to log in again (the web server has 8 threads).
+        answer at once instead of trying to log in again (the web server has a fixed thread pool).
         """
         if not self._lock.acquire(timeout=self._busy_timeout):
             raise ControlError("caméra occupée, réessaie dans un instant")
