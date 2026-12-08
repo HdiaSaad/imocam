@@ -244,3 +244,10 @@ class RelayHub:
             if relay is None:
                 relay = self._relays[quality] = self._make(command, quality)
         return relay.subscribe()
+
+    def stop_all(self) -> None:
+        """At exit: no ffmpeg may outlive imocam."""
+        with self._lock:
+            relays, self._relays = list(self._relays.values()), {}
+        for relay in relays:
+            relay.stop()

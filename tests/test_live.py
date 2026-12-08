@@ -268,3 +268,12 @@ def test_start_timeout_kills_ffmpeg_at_once():
     relay = LiveRelay(["ffmpeg"], popen=popen, start_timeout=0.2, grace_s=60)
     assert list(relay.subscribe()) == []
     wait_until(lambda: popen.procs[0].killed and not relay.running, timeout=1.0)
+
+
+def test_hub_stop_all_stops_every_relay():
+    made = []
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    cfg = Config(camera_ip="192.168.1.18", password="pw")
+    list(hub.stream(cfg, "sub")), list(hub.stream(cfg, "main"))
+    hub.stop_all()
+    assert len(made) == 2 and all(r.stopped for r in made)
