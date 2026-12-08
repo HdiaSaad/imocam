@@ -117,14 +117,14 @@ def shutdown(stop: threading.Event, hub, tray, server, hard_exit_after: float | 
 
 def make_server(app, cfg):
     try:
-        return waitress.create_server(app, listen=listen_addresses(cfg), threads=WEB_THREADS,
-                                      _quiet=True)
+        return waitress.create_server(app, listen=listen_addresses(cfg),
+                                      threads=WEB_THREADS)
     except OSError as e:  # LAN IP not present (network down, IP changed)
         if not cfg.lan_ip:
             raise
         log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
         return waitress.create_server(app, listen=listen_addresses(replace(cfg, lan_ip="")),
-                                      threads=WEB_THREADS, _quiet=True)
+                                      threads=WEB_THREADS)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -92,3 +92,10 @@ def test_wait_lock_option():
     from imocam.__main__ import parse_args
     assert parse_args([]).wait_lock == 0
     assert parse_args(["--wait-lock", "20"]).wait_lock == 20
+
+
+def test_make_server_builds_a_real_server():
+    from imocam.__main__ import make_server
+    from imocam.config import Config
+    server = make_server(lambda environ, start: [], Config(camera_ip="x", password="p", web_port=0))
+    server.close()
