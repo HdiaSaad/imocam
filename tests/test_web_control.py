@@ -28,7 +28,7 @@ class FakeControl:
 
     def light_state(self):
         self._do("state")
-        return {"on": False, "detection": False}
+        return {"on": False, "detection": False, "tracking": False}
 
     def light_on(self):
         self._do("on")
@@ -38,6 +38,9 @@ class FakeControl:
 
     def set_detection_light(self, enabled):
         self._do("detection", enabled)
+
+    def set_tracking(self, enabled):
+        self._do("tracking", enabled)
 
 
 def app_with(tmp_path, control, cfg=None, environ=LOCAL):
@@ -78,7 +81,7 @@ def test_ptz_bad_direction(ctx):
 
 def test_light_state(ctx):
     _, app = ctx
-    assert app.get("/api/light").json == {"on": False, "detection": False}
+    assert app.get("/api/light").json == {"on": False, "detection": False, "tracking": False}
 
 
 def test_light_on_off(ctx):
@@ -95,6 +98,14 @@ def test_detection_toggle(ctx):
     post(app, "/api/light/detection", {"enabled": False})
     post(app, "/api/light/detection", {"enabled": 1}, status=400)
     assert ctl.calls == [("detection", True), ("detection", False)]
+
+
+def test_tracking_toggle(ctx):
+    ctl, app = ctx
+    post(app, "/api/tracking", {"enabled": True})
+    post(app, "/api/tracking", {"enabled": False})
+    post(app, "/api/tracking", {"enabled": 1}, status=400)
+    assert ctl.calls == [("tracking", True), ("tracking", False)]
 
 
 def test_camera_unreachable_502(tmp_path):

@@ -334,12 +334,14 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keyup", (e) => { if (KEYS[e.key] === moving) stopMove(); });
 window.addEventListener("blur", stopMove);
 
-// Floodlight and detection light: always show what the camera really has.
+// Floodlight, detection light and motion tracking: always show what the camera really has.
 let light = null;
 function renderLight() {
   const b = $("light");
   b.disabled = $("detection").disabled = light === null;
+  $("tracking").disabled = light === null || light.tracking === null;
   if (light === null) { b.textContent = "💡 Projecteur indisponible"; return; }
+  $("tracking").checked = light.tracking === true;
   b.textContent = light.on ? "💡 Éteindre le projecteur" : "💡 Allumer le projecteur";
   b.classList.toggle("on", light.on);
   $("detection").checked = light.detection;
@@ -360,6 +362,12 @@ $("detection").addEventListener("change", async () => {
   const want = $("detection").checked;
   $("detection").disabled = true;
   try { await ctlReply(await postJson("/api/light/detection", { enabled: want })); } catch { /* shown */ }
+  refreshLight();
+});
+$("tracking").addEventListener("change", async () => {
+  const want = $("tracking").checked;
+  $("tracking").disabled = true;
+  try { await ctlReply(await postJson("/api/tracking", { enabled: want })); } catch { /* shown */ }
   refreshLight();
 });
 

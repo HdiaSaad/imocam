@@ -217,6 +217,12 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         run(lambda: control.set_detection_light(enabled))
         return done()
 
+    @app.post("/api/tracking")
+    def tracking():
+        enabled = body_field("enabled", lambda v: isinstance(v, bool))
+        run(lambda: control.set_tracking(enabled))
+        return done()
+
     # -- settings (see settings.py) ---------------------------------------------------
 
     @app.get("/api/settings")
