@@ -220,3 +220,25 @@ class LiveRelay:
         if proc is not None and proc.poll() is None:
             log.info("live %s: no viewer for %.0f s, stopping", self._name, self._grace_s)
             proc.kill()
+
+
+class RelayHub:
+    """One relay per quality; a relay is replaced when the camera URL changes (new IP
+    or password), which ends its viewers' streams (their pages reconnect)."""
+
+    def __init__(self, make_relay: Callable[[list[str], str], LiveRelay] =
+                 lambda command, name: LiveRelay(command, name=name)):
+        self._make = make_relay
+        self._relays: dict[str, LiveRelay] = {}
+        self._lock = threading.Lock()
+
+    def stream(self, cfg: Config, quality: str) -> Iterator[bytes]:
+        command = live_command(cfg, quality)
+        with self._lock:
+            relay = self._relays.get(quality)
+            if relay is not None and relay.command != command:
+                relay.stop()
+                relay = None
+            if relay is None:
+                relay = self._relays[quality] = self._make(command, quality)
+        return relay.subscribe()

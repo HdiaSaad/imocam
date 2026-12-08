@@ -15,7 +15,7 @@ from .auth import COOKIE, SESSION_DAYS, WebAuth
 from .config import Config
 from .control import ControlError
 from .index import ClipIndex
-from .live import QUALITIES, LiveBusy, LiveLimiter, stream_live
+from .live import QUALITIES, LiveBusy, LiveLimiter, RelayHub
 from .retention import remove_files
 from .settings import Settings, SettingsError
 from .snapshot import SnapshotError, snapshot_name, take_snapshot
@@ -46,12 +46,14 @@ PUBLIC_PATHS = ("/login", "/static/style.css")
 
 def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
              verify_ip: Callable[[str], bool] | None = None, control=None,
-             settings: Settings | None = None) -> bottle.Bottle:
+             settings: Settings | None = None,
+             live_hub: RelayHub | None = None) -> bottle.Bottle:
     app = bottle.Bottle()
     data_dir = Path(cfg.data_dir).resolve()
     clips_root = data_dir / "clips"
     allowed_hosts = {"127.0.0.1", "localhost"} | ({cfg.lan_ip} if cfg.lan_ip else set())
-    limiter = LiveLimiter()
+    live_hub = live_hub or RelayHub()  # every viewer shares one stream per quality
+    limiter = LiveLimiter(max_viewers=1)  # HD screenshots, one at a time
     auth = WebAuth(data_dir, cfg.web_password) if cfg.lan_ip else None
 
     def current() -> Config:
@@ -133,11 +135,9 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
         live_cfg = replace(cfg, camera_ip=state.camera_ip or cfg.camera_ip)
         if verify_ip and not verify_ip(live_cfg.camera_ip):
             bottle.abort(502, "camera not found at its address")
-        gen = stream_live(live_cfg, quality, limiter)
+        gen = live_hub.stream(live_cfg, quality)
         try:
             first = next(gen)
-        except LiveBusy:
-            bottle.abort(503, "too many live viewers")
         except StopIteration:
             bottle.abort(502, "camera stream unavailable")
         bottle.response.content_type = "video/mp4"

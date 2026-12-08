@@ -12,12 +12,26 @@ from imocam.web import make_app
 LOCAL = {"REMOTE_ADDR": "127.0.0.1"}
 
 
+class FakeHub:
+    """Stands in for RelayHub: records (camera_ip, quality) and yields `chunks`."""
+
+    def __init__(self):
+        self.calls, self.chunks = [], [b"chunk1", b"chunk2"]
+
+    def stream(self, cfg, quality):
+        self.calls.append((cfg.camera_ip, quality))
+        yield from self.chunks
+
+
 @pytest.fixture
 def ctx(tmp_path):
     cfg = Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
     idx, state = ClipIndex(tmp_path / "i.db"), ServiceState()
     (tmp_path / "secret.txt").write_text("nope")
-    return cfg, idx, state, TestApp(make_app(cfg, idx, state), extra_environ=LOCAL)
+    hub = FakeHub()
+    app = TestApp(make_app(cfg, idx, state, live_hub=hub), extra_environ=LOCAL)
+    app.hub = hub
+    return cfg, idx, state, app
 
 
 def add(cfg, idx, day, hh):
@@ -105,17 +119,11 @@ def test_delete_rejects_foreign_origin(ctx):
     app.delete(f"/api/clips/{cid}", headers={"Origin": "http://127.0.0.1:8765"}, status=204)
 
 
-def test_live_route_streams_mp4(ctx, monkeypatch):
+def test_live_route_streams_mp4(ctx):
     *_, app = ctx
-    seen = []
-
-    def fake_stream(cfg, quality, limiter):
-        seen.append(quality)
-        yield b"chunk1"
-        yield b"chunk2"
-    monkeypatch.setattr("imocam.web.stream_live", fake_stream)
     r = app.get("/live/main.mp4")
-    assert r.content_type == "video/mp4" and r.body == b"chunk1chunk2" and seen == ["main"]
+    assert r.content_type == "video/mp4" and r.body == b"chunk1chunk2"
+    assert [q for _, q in app.hub.calls] == ["main"]
     assert "no-store" in r.headers["Cache-Control"]
 
 
@@ -124,15 +132,16 @@ def test_live_bad_quality_404(ctx):
     app.get("/live/other.mp4", status=404)
 
 
-def test_live_busy_503(ctx, monkeypatch):
-    from imocam.live import LiveBusy
+def test_live_empty_stream_502(ctx):
     *_, app = ctx
+    app.hub.chunks = []  # camera sent nothing
+    app.get("/live/sub.mp4", status=502)
 
-    def busy(cfg, quality, limiter):
-        raise LiveBusy("too many")
-        yield b""
-    monkeypatch.setattr("imocam.web.stream_live", busy)
-    app.get("/live/sub.mp4", status=503)
+
+def test_three_viewers_allowed(ctx):
+    *_, app = ctx
+    for _ in range(3):
+        assert app.get("/live/sub.mp4").status_int == 200
 
 
 def test_live_rejects_foreign_host(ctx):
@@ -150,17 +159,11 @@ def test_rejects_cross_site_embedding(ctx):
     app.get(url, headers={"Sec-Fetch-Site": "none"}, status=200)
 
 
-def test_live_uses_current_camera_ip(ctx, monkeypatch):
+def test_live_uses_current_camera_ip(ctx):
     cfg, idx, state, app = ctx
     state.camera_ip = "192.168.1.20"
-    seen = []
-
-    def fake_stream(c, quality, limiter):
-        seen.append(c.camera_ip)
-        yield b"x"
-    monkeypatch.setattr("imocam.web.stream_live", fake_stream)
     app.get("/live/sub.mp4")
-    assert seen == ["192.168.1.20"]
+    assert app.hub.calls == [("192.168.1.20", "sub")]
 
 
 def test_page_and_static_files_are_revalidated(ctx):

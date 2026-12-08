@@ -26,7 +26,7 @@ def snapshot_name(now: datetime) -> str:
 
 
 def take_snapshot(cfg: Config, limiter: LiveLimiter, run=subprocess.run) -> bytes:
-    """Uses a live-viewer slot: the camera only serves a few streams at once."""
+    """One screenshot at a time: each opens its own camera stream, besides the live relays."""
     with limiter.slot():
         try:
             r = run(snapshot_command(cfg), capture_output=True, timeout=TIMEOUT_S,

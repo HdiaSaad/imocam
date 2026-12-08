@@ -3,7 +3,7 @@ import time
 
 from imocam import live
 from imocam.config import Config
-from imocam.live import LiveBusy, LiveLimiter, LiveRelay, live_command
+from imocam.live import LiveBusy, LiveLimiter, LiveRelay, RelayHub, live_command
 from tests.fmp4_helpers import INIT, frag
 
 
@@ -197,3 +197,32 @@ def test_slow_viewer_dropped_others_continue(monkeypatch):
         assert next(b) == f
     assert len(list(a)) <= 2  # what was queued before the drop, then the end
     relay.stop()
+
+
+class FakeRelay:
+    def __init__(self, command):
+        self.command, self.stopped = command, False
+
+    def subscribe(self):
+        yield b"x"
+
+    def stop(self):
+        self.stopped = True
+
+
+def test_hub_one_relay_per_quality():
+    made = []
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    cfg = Config(camera_ip="192.168.1.18", password="pw")
+    for q in ("sub", "sub", "main"):
+        assert list(hub.stream(cfg, q)) == [b"x"]
+    assert len(made) == 2
+
+
+def test_hub_replaces_relay_when_ip_changes():
+    made = []
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    list(hub.stream(Config(camera_ip="192.168.1.18", password="pw"), "sub"))
+    list(hub.stream(Config(camera_ip="192.168.1.20", password="pw"), "sub"))
+    assert len(made) == 2 and made[0].stopped and not made[1].stopped
+    assert any("192.168.1.20" in a for a in made[1].command)
