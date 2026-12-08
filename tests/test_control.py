@@ -27,7 +27,7 @@ class FakeCam:
     def __init__(self, configs=None, fail_times=0):
         self.configs = configs if configs is not None else {
             "LightingScheme": copy.deepcopy(SCHEME), "Lighting_V2": lighting(),
-            "MotionDetect": copy.deepcopy(MOTION)}
+            "MotionDetect": copy.deepcopy(MOTION), "LeSmartTrack": {"Enable": False}}
         self.sets, self.ptz_calls, self.fail_times, self.closed = [], [], fail_times, False
 
     def _maybe_fail(self):
@@ -37,6 +37,8 @@ class FakeCam:
 
     def get_config(self, name):
         self._maybe_fail()
+        if name not in self.configs:
+            raise CameraError(f"{name}: read failed")  # what the SDK does for unknown names
         return copy.deepcopy(self.configs[name])
 
     def set_config(self, name, table):
@@ -73,7 +75,7 @@ def whites(cam):
 
 def test_light_on_saves_then_switches(tmp_path):
     ctl, cam = make(tmp_path)
-    assert ctl.light_state() == {"on": False, "detection": False}
+    assert ctl.light_state() == {"on": False, "detection": False, "tracking": False}
     ctl.light_on()
     assert all(s["LightingMode"] == "WhiteMode" for s in cam.configs["LightingScheme"])
     assert whites(cam) == ["Manual"] * 3
@@ -141,6 +143,29 @@ def test_detection_toggle_touches_only_enable(tmp_path):
     assert ctl.light_state()["detection"] is True
     ctl.set_detection_light(False)
     assert cam.configs["MotionDetect"] == MOTION
+
+
+# --- motion tracking -----------------------------------------------------------
+
+def test_light_state_reports_tracking(tmp_path):
+    ctl, cam = make(tmp_path)
+    cam.configs["LeSmartTrack"] = {"Enable": True}
+    assert ctl.light_state()["tracking"] is True
+
+
+def test_tracking_unknown_when_camera_lacks_it(tmp_path):
+    ctl, cam = make(tmp_path)
+    del cam.configs["LeSmartTrack"]
+    assert ctl.light_state() == {"on": False, "detection": False, "tracking": None}
+
+
+def test_set_tracking_keeps_other_keys(tmp_path):
+    ctl, cam = make(tmp_path)
+    cam.configs["LeSmartTrack"] = {"Enable": False, "X": 1}
+    ctl.set_tracking(True)
+    assert cam.configs["LeSmartTrack"] == {"Enable": True, "X": 1}
+    ctl.set_tracking(False)
+    assert cam.configs["LeSmartTrack"] == {"Enable": False, "X": 1}
 
 
 def test_reconnects_once_then_errors(tmp_path):

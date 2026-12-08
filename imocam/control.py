@@ -23,6 +23,7 @@ ON_SCHEME = "WhiteMode"
 FALLBACK_SCHEME = "AIMode"   # the camera's settings before imocam touched them
 FALLBACK_WHITE = "Auto"
 DIRECTIONS = {"up": 0, "down": 1, "left": 2, "right": 3}
+TRACKING = "LeSmartTrack"  # the camera follows what moves (IntelliTracker); off by default
 SPEED = 3          # 1-8; the camera coasts ~0.3 s after stop, so keep it moderate
 DEADMAN_S = 1.5    # stop a move the page has not confirmed for this long
 FAIL_PAUSE_S = 5.0     # after a failure, answer at once instead of logging in again
@@ -108,8 +109,13 @@ class CameraControl:
     def light_state(self) -> dict:
         def read(c):
             md = c.get_config("MotionDetect")
+            try:
+                tracking = bool(c.get_config(TRACKING).get("Enable"))
+            except CameraError:  # firmware without tracking: the rest still works
+                tracking = None
             return {"on": light_is_on(c.get_config("LightingScheme"), c.get_config("Lighting_V2")),
-                    "detection": bool(md["EventHandler"]["LightingLink"].get("Enable"))}
+                    "detection": bool(md["EventHandler"]["LightingLink"].get("Enable")),
+                    "tracking": tracking}
         return self._call(read)
 
     def light_on(self) -> None:
@@ -236,6 +242,15 @@ class CameraControl:
                     "total": sum(int(p.get("TotalBytes", 0)) for p in parts),
                     "used": sum(int(p.get("UsedBytes", 0)) for p in parts)}
         return self._call(read)
+
+    def set_tracking(self, enabled: bool) -> None:
+        """Only ever called on the owner's request: imocam never enables tracking itself."""
+        def toggle(c):
+            table = c.get_config(TRACKING)
+            table["Enable"] = bool(enabled)
+            c.set_config(TRACKING, table)
+            log.info("motion tracking %s", "enabled" if enabled else "disabled")
+        self._call(toggle)
 
     def set_detection_light(self, enabled: bool) -> None:
         def toggle(c):
