@@ -82,6 +82,8 @@ class AppWindow:
         self._minimized = False
         self._quitting = False
         self._show_pending = False
+        self._shows = 0  # a show after a close cancels that close's pending hide
+        self._spawn = lambda fn: threading.Thread(target=fn, name="window-hide", daemon=True).start()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -129,6 +131,7 @@ class AppWindow:
                 return
             first = not self._visible
             self._visible = True
+            self._shows += 1
         w.show()
         if first and self._saved_maximized():
             w.maximize()
@@ -176,8 +179,15 @@ class AppWindow:
         if self._quitting or self._session_ending():  # never block a Windows shutdown
             return True
         # Hide from another thread: hiding inside the closing event can deadlock WinForms.
-        threading.Thread(target=self.hide, name="window-hide", daemon=True).start()
+        shows = self._shows
+        self._spawn(lambda: self._hide_unless_reopened(shows))
         return False
+
+    def _hide_unless_reopened(self, shows: int) -> None:
+        with self._lock:
+            if self._shows != shows:  # shown again (tray, shortcut) since the click on X
+                return
+        self.hide()
 
     def _save(self) -> None:
         w = self._window

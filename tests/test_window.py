@@ -115,3 +115,24 @@ def test_show_does_not_unmaximize(tmp_path):
     w._window.calls.clear()
     w.show()
     assert w._window.calls == ["show"]
+
+
+def test_reopening_right_after_closing_keeps_the_window(tmp_path):
+    w = make_window(tmp_path)
+    queued = []
+    w._spawn = queued.append          # the hide runs later, on its own thread
+    w.show()
+    assert w._on_closing() is False   # owner clicks X
+    w.show()                          # ...and "Ouvrir imocam" before the hide ran
+    queued[0]()
+    assert w.visible and "hide" not in w._window.calls
+
+
+def test_closing_hides_the_window(tmp_path):
+    w = make_window(tmp_path)
+    queued = []
+    w._spawn = queued.append
+    w.show()
+    w._on_closing()
+    queued[0]()
+    assert not w.visible and w._window.calls[-1] == "hide"
