@@ -15,4 +15,4 @@ Setup:
 Closing the window keeps imocam running (clip copy, notifications); "Quitter" in the
 tray icon stops it. Other devices on the home network can open imocam only while
 "Accès depuis les autres appareils" is on in Paramètres (off by default; needs
-`lan_ip` and `web_password` in config.toml, and `.\scriptsllow_lan.ps1`).
+`lan_ip` and `web_password` in config.toml, and `.\scripts\allow_lan.ps1`).
