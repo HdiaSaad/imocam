@@ -40,11 +40,13 @@ def icon_image(online: bool) -> Image.Image:
     return img
 
 
-def restart_argv(config: Path) -> list[str]:
-    """The same imocam, started again by this venv's windowless Python."""
+def restart_argv(config: Path, show: bool = False) -> list[str]:
+    """The same imocam, started again by this venv's windowless Python (window reopened
+    when it was open)."""
     pythonw = Path(sys.prefix) / "Scripts" / "pythonw.exe"
-    return [str(pythonw), "-m", "imocam", "--config", str(Path(config).resolve()),
+    argv = [str(pythonw), "-m", "imocam", "--config", str(Path(config).resolve()),
             "--wait-lock", str(WAIT_LOCK_S)]
+    return argv + ["--show"] if show else argv
 
 
 class Tray:

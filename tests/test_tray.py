@@ -60,3 +60,9 @@ def test_restart_argv_uses_venv_pythonw(tmp_path, monkeypatch):
     assert argv[0] == str(tmp_path / "Scripts" / "pythonw.exe")
     assert argv[1:4] == ["-m", "imocam", "--config"]
     assert Path(argv[4]).is_absolute() and argv[5:] == ["--wait-lock", "20"]
+
+
+def test_restart_argv_show(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.prefix", str(tmp_path))
+    assert restart_argv(Path("config.toml"), show=True)[-1] == "--show"
+    assert "--show" not in restart_argv(Path("config.toml"))

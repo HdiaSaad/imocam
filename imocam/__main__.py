@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import threading
+import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from .dahua import CameraError, DahuaClient
 from .discover import find_camera, ip_matches_mac, load_saved_ip, save_ip
 from .index import ClipIndex
 from .instance import acquire_instance_lock, wait_for_instance_lock
+from .lan import LanListener
 from .live import RelayHub
 from .logsetup import setup_logging
 from .notify import DetectionWatcher, detection_toast
@@ -25,6 +27,7 @@ from .state import ServiceState
 from .sync import run_cycle
 from .tray import Tray, restart_argv
 from .web import make_app
+from .window import AppWindow, request_show
 
 log = logging.getLogger("imocam")
 FULL_SCAN_EVERY = timedelta(hours=1)
@@ -94,14 +97,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--config", default="config.toml")
     ap.add_argument("--wait-lock", type=float, default=0,
                     help="seconds to wait for a previous imocam to exit (restart)")
+    ap.add_argument("--show", action="store_true", help="open the imocam window")
     return ap.parse_args(argv)
 
 
-def shutdown(stop: threading.Event, hub, tray, server, hard_exit_after: float | None = 5.0) -> None:
-    """Quit from the tray: nothing (sync, ffmpeg, web server) may keep running."""
+def shutdown(stop: threading.Event, hub, tray, server, hard_exit_after: float | None = 5.0,
+             extra=()) -> None:
+    """Quit from the tray: nothing (sync, ffmpeg, web servers, window) may keep running."""
     log.info("quitting")
     stop.set()
-    for step in (hub.stop_all, tray.stop, server.close):
+    for step in (hub.stop_all, tray.stop, server.close, *extra):
         try:
             step()
         except Exception:
@@ -126,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = (wait_for_instance_lock(cfg.data_dir, args.wait_lock) if args.wait_lock
             else acquire_instance_lock(cfg.data_dir))
-    if lock is None:
+    if lock is None:  # already running: bring its window up (shortcut, second start)
+        if request_show(cfg.web_port):
+            return 0
         print(f"imocam is already running (see http://127.0.0.1:{cfg.web_port})")
         return 1
     setup_logging(cfg.data_dir, [cfg.password, cfg.web_password])
@@ -140,37 +147,70 @@ def main(argv: list[str] | None = None) -> int:
     DetectionWatcher(control.recent_clips, lambda clip: detection_toast(clip, cfg.web_port),
                      lambda: settings.config().notify_on_detection).start()
     hub = RelayHub()
+    url = f"http://127.0.0.1:{cfg.web_port}/"
+    data = Path(cfg.data_dir)
+    window = AppWindow(url, data / "window.json", icon=data / "imocam.ico")
+    window_ok = window.available()
+
+    def open_ui(_url: str = url) -> None:
+        """Tray, shortcut and second launch: the window, or the browser without one."""
+        if window_ok:
+            window.show()
+        else:
+            webbrowser.open(url)
+
     app = make_app(cfg, index, state,
                    verify_ip=lambda ip: ip_matches_mac(ip, cfg.camera_mac, cfg.camera_port),
-                   control=control, settings=settings, live_hub=hub)
+                   control=control, settings=settings, live_hub=hub, show_window=open_ui)
     server = make_server(app, cfg)
-    log.info("imocam on %s", " ".join(f"http://{a}" for a in listen_addresses(cfg).split()))
+    lan = LanListener(app, cfg, threads=WEB_THREADS)
+    lan.apply(settings.config().lan_access)
+    settings.on_change(lambda ch: lan.apply(ch["lan_access"]) if "lan_access" in ch else None)
+    log.info("imocam on %s", url)
 
     tray = None
 
     def quit_app():
-        shutdown(stop, hub, tray, server)
+        shutdown(stop, hub, tray, server, extra=(lan.close, window.destroy))
 
     def restart_app():
         log.info("restarting")
-        subprocess.Popen(restart_argv(Path(args.config)), close_fds=True,
+        subprocess.Popen(restart_argv(Path(args.config), show=window.visible), close_fds=True,
                          creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW)
         quit_app()
 
-    tray = Tray(f"http://127.0.0.1:{cfg.web_port}", state,
+    def serve():
+        try:
+            server.run()
+        except Exception:  # closing the sockets from the tray can surface here
+            if not stop.is_set():
+                log.exception("web server stopped")
+                quit_app()
+
+    tray = Tray(url, state,
                 lambda: settings.config().notify_on_detection,
                 lambda on: settings.update({"notify_on_detection": on}),
-                restart=restart_app, quit=quit_app)
+                restart=restart_app, quit=quit_app, open_url=open_ui)
     tray.start()
+    threading.Thread(target=serve, name="web", daemon=True).start()
     try:
-        server.run()
-    except Exception:  # closing the sockets from the tray can surface here
-        if not stop.is_set():
-            raise
+        if window_ok:
+            try:  # pywebview needs the main thread
+                window.run(show_at_start=args.show, storage_dir=data / "webview")
+            except Exception:
+                log.exception("window failed: imocam opens in the browser instead")
+            if not stop.is_set():
+                window_ok = False
+                if args.show:
+                    webbrowser.open(url)
+        elif args.show:
+            webbrowser.open(url)
+        stop.wait()
     finally:
         stop.set()
         hub.stop_all()
         tray.stop()
+        lan.close()
     return 0
 
 

@@ -100,3 +100,52 @@ def test_make_server_builds_a_real_server():
     from imocam.config import Config
     server = make_server(lambda environ, start: [], Config(camera_ip="x", password="p", web_port=0))
     server.close()
+
+
+def test_show_option():
+    from imocam.__main__ import parse_args
+    assert parse_args([]).show is False
+    assert parse_args(["--show"]).show is True
+
+
+def test_shutdown_runs_extra_steps_after_server():
+    import threading
+    from imocam.__main__ import shutdown
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, attr):
+            return lambda: calls.append((self.name, attr))
+
+    def boom():
+        calls.append("boom")
+        raise RuntimeError("x")
+    shutdown(threading.Event(), Rec("hub"), Rec("tray"), Rec("server"), hard_exit_after=None,
+             extra=(boom, lambda: calls.append("window")))
+    assert calls[-3:] == [("server", "close"), "boom", "window"]
+
+
+def _config_file(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(f'[camera]\nip = "192.168.1.12"\npassword = "pw"\n'
+                 f'[imocam]\ndata_dir = "{(tmp_path / "data").as_posix()}"\n', encoding="utf-8")
+    return str(p)
+
+
+def test_second_launch_shows_the_running_window(tmp_path, monkeypatch):
+    from imocam import __main__ as m
+    asked = []
+    monkeypatch.setattr(m, "acquire_instance_lock", lambda d: None)
+    monkeypatch.setattr(m, "request_show", lambda port: asked.append(port) or True)
+    assert m.main(["--config", _config_file(tmp_path), "--show"]) == 0
+    assert asked == [8765]
+
+
+def test_second_launch_when_running_imocam_does_not_answer(tmp_path, monkeypatch):
+    from imocam import __main__ as m
+    monkeypatch.setattr(m, "acquire_instance_lock", lambda d: None)
+    monkeypatch.setattr(m, "request_show", lambda port: False)
+    assert m.main(["--config", _config_file(tmp_path)]) == 1
