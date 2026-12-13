@@ -41,7 +41,7 @@ class LanListener:
                 log.info("LAN access on: http://%s", address)
             elif not on and self._server is not None:
                 server, self._server = self._server, None
-                server.close()
+                _shut_down(server)
                 log.info("LAN access off")
 
     def keep_applied(self, wanted, stop: threading.Event, every: float = 30) -> None:
@@ -62,3 +62,28 @@ class LanListener:
             server.run()
         except Exception:  # closing the socket from another thread can surface here
             log.debug("LAN server stopped", exc_info=True)
+
+
+def _shut_down(server) -> None:
+    """Close the LAN server and every connection it holds now (a live stream or a download
+    in progress included), then free its worker threads."""
+    trigger = getattr(server, "trigger", None)
+    if trigger is None:  # not a waitress server (tests)
+        server.close()
+        return
+
+    def cut():  # runs in the server's own loop thread: no race with its sockets
+        for channel in list(server._map.values()):
+            if channel is not trigger and channel is not server:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+        server.close()  # listening socket and trigger: the loop has nothing left and ends
+
+    try:
+        trigger.pull_trigger(cut)
+    except Exception:
+        server.close()
+    threading.Thread(target=server.task_dispatcher.shutdown, kwargs={"timeout": 5},
+                     name="lan-web-stop", daemon=True).start()

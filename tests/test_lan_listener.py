@@ -81,3 +81,41 @@ def test_keep_applied_retries_until_the_lan_ip_is_back():
     t.join(2)
     assert lan.listening and len(create.calls) == 2
     lan.close()
+
+
+def test_switching_off_cuts_open_connections_and_frees_threads():
+    """A real waitress server: an endless LAN stream stops at once, no worker thread left."""
+    import socket
+    import time
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "video/mp4")])
+
+        def body():
+            while True:
+                time.sleep(0.05)
+                yield b"x" * 100
+        return body()
+
+    cfg = Config(camera_ip="x", password="p", lan_ip="127.0.0.1", web_port=0,
+                 web_password="long enough pw")
+    lan = LanListener(app, cfg, threads=4)
+    lan.apply(True)
+    port = lan._server.effective_port
+    client = socket.create_connection(("127.0.0.1", port), timeout=3)
+    client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert client.recv(100)  # streaming
+    lan.apply(False)
+    client.settimeout(3)
+    t0 = time.monotonic()
+    try:
+        while client.recv(65536):
+            assert time.monotonic() - t0 < 2, "stream still flowing after switch-off"
+    except (ConnectionError, OSError):
+        pass
+    client.close()
+    for _ in range(100):
+        if not [t for t in threading.enumerate() if t.name.startswith("waitress-")]:
+            break
+        time.sleep(0.05)
+    assert not [t for t in threading.enumerate() if t.name.startswith("waitress-")]
