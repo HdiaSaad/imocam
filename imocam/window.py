@@ -73,11 +73,13 @@ class AppWindow:
     """Thread-safe: show/hide/destroy may be called from the tray or web threads."""
 
     def __init__(self, url: str, geometry_file: Path, title: str = "imocam",
-                 icon: Path | None = None):
+                 icon: Path | None = None, session_ending=None):
         self._url, self._geometry_file, self._title, self._icon = url, Path(geometry_file), title, icon
+        self._session_ending = session_ending or _session_ending
         self._window = None
         self._visible = False
         self._maximized = False
+        self._minimized = False
         self._quitting = False
         self._show_pending = False
         self._lock = threading.Lock()
@@ -108,8 +110,9 @@ class AppWindow:
             x=pos[0] if pos else None, y=pos[1] if pos else None,
             min_size=MIN_SIZE, hidden=True, background_color="#111111", text_select=True)
         self._window.events.closing += self._on_closing
-        self._window.events.maximized += lambda *a: setattr(self, "_maximized", True)
-        self._window.events.restored += lambda *a: setattr(self, "_maximized", False)
+        self._window.events.maximized += self._on_maximized
+        self._window.events.minimized += self._on_minimized
+        self._window.events.restored += self._on_restored
 
         def ready():
             if show_at_start or self._show_pending:
@@ -129,10 +132,10 @@ class AppWindow:
         w.show()
         if first and self._saved_maximized():
             w.maximize()
-        try:
-            w.restore() if not self._maximized else None  # un-minimise
-        except Exception:
-            pass
+            self._maximized = True  # the maximized event arrives later, on its own thread
+        elif self._minimized:
+            w.restore()
+            self._minimized = False
 
     def hide(self) -> None:
         with self._lock:
@@ -158,8 +161,19 @@ class AppWindow:
 
     # -- helpers ---------------------------------------------------------------------------
 
+    def _on_maximized(self, *args):
+        self._maximized, self._minimized = True, False
+
+    def _on_minimized(self, *args):
+        self._minimized = True
+
+    def _on_restored(self, *args):
+        if not self._minimized:
+            self._maximized = False
+        self._minimized = False
+
     def _on_closing(self, *args):
-        if self._quitting:
+        if self._quitting or self._session_ending():  # never block a Windows shutdown
             return True
         # Hide from another thread: hiding inside the closing event can deadlock WinForms.
         threading.Thread(target=self.hide, name="window-hide", daemon=True).start()
@@ -191,6 +205,15 @@ class AppWindow:
         if g and screens and on_screen(g, screens):
             return (max(g.width, MIN_SIZE[0]), max(g.height, MIN_SIZE[1])), (g.x, g.y)
         return DEFAULT_SIZE, None  # pywebview centres it
+
+
+def _session_ending() -> bool:
+    """True while Windows logs off or shuts down (SM_SHUTTINGDOWN)."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetSystemMetrics(0x2000))
+    except Exception:
+        return False
 
 
 def _set_app_id() -> None:

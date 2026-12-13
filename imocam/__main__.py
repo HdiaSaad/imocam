@@ -171,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     lan = LanListener(app, cfg, threads=WEB_THREADS)
     lan.apply(settings.config().lan_access)
     settings.on_change(lambda ch: lan.apply(ch["lan_access"]) if "lan_access" in ch else None)
+    threading.Thread(target=lan.keep_applied, args=(lambda: settings.config().lan_access, stop),
+                     name="lan-check", daemon=True).start()
     log.info("imocam on %s", url)
 
     tray = None

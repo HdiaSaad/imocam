@@ -44,6 +44,15 @@ class LanListener:
                 server.close()
                 log.info("LAN access off")
 
+    def keep_applied(self, wanted, stop: threading.Event, every: float = 30) -> None:
+        """Retry while the switch is on and nothing listens (logon before Wi-Fi, sleep,
+        new DHCP lease). Runs until stop is set."""
+        while not stop.wait(every):
+            try:
+                self.apply(wanted())
+            except Exception:
+                log.exception("LAN listener check failed")
+
     def close(self) -> None:
         self.apply(False)
 

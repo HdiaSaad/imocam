@@ -65,3 +65,19 @@ def test_no_lan_ip_never_listens():
     lan = LanListener(object(), Config(camera_ip="x", password="p"), create=create)
     lan.apply(True)
     assert create.calls == [] and not lan.listening
+
+
+def test_keep_applied_retries_until_the_lan_ip_is_back():
+    create = FakeCreate(fail_first=True)
+    lan = LanListener(object(), CFG, create=create)
+    stop = threading.Event()
+    t = threading.Thread(target=lan.keep_applied, args=(lambda: True, stop, 0.01))
+    t.start()
+    for _ in range(200):
+        if lan.listening:
+            break
+        stop.wait(0.01)
+    stop.set()
+    t.join(2)
+    assert lan.listening and len(create.calls) == 2
+    lan.close()

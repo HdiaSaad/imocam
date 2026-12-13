@@ -65,3 +65,53 @@ def test_request_show_false_when_refused():
     def opener(req, timeout):
         raise urllib.error.URLError("refused")
     assert request_show(8765, opener=opener) is False
+
+
+class FakeWin:
+    def __init__(self):
+        self.calls = []
+        self.x, self.y, self.width, self.height = 10, 10, 1280, 800
+
+    def __getattr__(self, name):
+        return lambda *a: self.calls.append(name)
+
+
+def make_window(tmp_path, session_ending=lambda: False):
+    from imocam.window import AppWindow
+    w = AppWindow("http://127.0.0.1:8765/", tmp_path / "window.json",
+                  session_ending=session_ending)
+    w._window = FakeWin()
+    return w
+
+
+def test_close_is_cancelled_while_running(tmp_path):
+    assert make_window(tmp_path)._on_closing() is False
+
+
+def test_close_allowed_when_windows_shuts_down(tmp_path):
+    assert make_window(tmp_path, session_ending=lambda: True)._on_closing() is True
+
+
+def test_first_show_maximizes_without_restoring(tmp_path):
+    save_geometry(tmp_path / "window.json", Geometry(10, 10, 1280, 800, maximized=True))
+    w = make_window(tmp_path)
+    w.show()
+    assert w._window.calls == ["show", "maximize"]
+
+
+def test_show_restores_a_minimized_window(tmp_path):
+    w = make_window(tmp_path)
+    w.show()
+    w._on_minimized()
+    w._window.calls.clear()
+    w.show()
+    assert w._window.calls == ["show", "restore"]
+
+
+def test_show_does_not_unmaximize(tmp_path):
+    w = make_window(tmp_path)
+    w.show()
+    w._on_maximized()
+    w._window.calls.clear()
+    w.show()
+    assert w._window.calls == ["show"]
