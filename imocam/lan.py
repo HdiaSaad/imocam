@@ -1,0 +1,55 @@
+"""The LAN socket, opened and closed by the "Accès depuis les autres appareils" switch.
+
+127.0.0.1 is always served by the main server; this one adds <lan_ip>:<web_port> while
+the switch is on. The web app itself refuses LAN requests while it is off, so viewers
+already connected are cut as well.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+
+import waitress
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+
+class LanListener:
+    def __init__(self, app, cfg: Config, create=waitress.create_server, threads: int = 32):
+        self._app, self._cfg, self._create, self._threads = app, cfg, create, threads
+        self._server = None
+        self._lock = threading.Lock()
+
+    @property
+    def listening(self) -> bool:
+        return self._server is not None
+
+    def apply(self, on: bool) -> None:
+        with self._lock:
+            if on and self._server is None and self._cfg.lan_ip:
+                address = f"{self._cfg.lan_ip}:{self._cfg.web_port}"
+                try:
+                    server = self._create(self._app, listen=address, threads=self._threads)
+                except OSError as e:  # LAN IP not on this PC (network down, IP changed)
+                    log.error("cannot listen on %s (%s): this PC only for now", address, e)
+                    return
+                self._server = server
+                threading.Thread(target=self._run, args=(server,), name="lan-web",
+                                 daemon=True).start()
+                log.info("LAN access on: http://%s", address)
+            elif not on and self._server is not None:
+                server, self._server = self._server, None
+                server.close()
+                log.info("LAN access off")
+
+    def close(self) -> None:
+        self.apply(False)
+
+    @staticmethod
+    def _run(server) -> None:
+        try:
+            server.run()
+        except Exception:  # closing the socket from another thread can surface here
+            log.debug("LAN server stopped", exc_info=True)

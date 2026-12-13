@@ -20,8 +20,9 @@ def test_listen_addresses():
     from imocam.__main__ import listen_addresses
     from imocam.config import Config
     assert listen_addresses(Config(camera_ip="x", password="p")) == "127.0.0.1:8765"
+    # the LAN socket is LanListener's job (it follows the lan_access switch)
     assert listen_addresses(Config(camera_ip="x", password="p", lan_ip="192.168.1.9",
-                                   web_password="long enough pw")) == "127.0.0.1:8765 192.168.1.9:8765"
+                                   web_password="long enough pw")) == "127.0.0.1:8765"
 
 
 def test_make_control_refuses_wrong_mac(tmp_path, monkeypatch):

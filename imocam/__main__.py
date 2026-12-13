@@ -72,10 +72,8 @@ def sync_loop(settings: Settings, index: ClipIndex, state: ServiceState,
 
 
 def listen_addresses(cfg) -> str:
-    addrs = [f"127.0.0.1:{cfg.web_port}"]
-    if cfg.lan_ip:
-        addrs.append(f"{cfg.lan_ip}:{cfg.web_port}")
-    return " ".join(addrs)
+    """This PC only: the LAN socket follows the lan_access switch (LanListener)."""
+    return f"127.0.0.1:{cfg.web_port}"
 
 
 def make_control(cfg, state: ServiceState, watchdog: bool = True) -> CameraControl:
@@ -116,15 +114,7 @@ def shutdown(stop: threading.Event, hub, tray, server, hard_exit_after: float | 
 
 
 def make_server(app, cfg):
-    try:
-        return waitress.create_server(app, listen=listen_addresses(cfg),
-                                      threads=WEB_THREADS)
-    except OSError as e:  # LAN IP not present (network down, IP changed)
-        if not cfg.lan_ip:
-            raise
-        log.error("cannot listen on %s (%s): serving this PC only", cfg.lan_ip, e)
-        return waitress.create_server(app, listen=listen_addresses(replace(cfg, lan_ip="")),
-                                      threads=WEB_THREADS)
+    return waitress.create_server(app, listen=listen_addresses(cfg), threads=WEB_THREADS)
 
 
 def main(argv: list[str] | None = None) -> int:
