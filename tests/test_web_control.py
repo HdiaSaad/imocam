@@ -163,3 +163,19 @@ def test_camera_setting_post_rejects_bad_body(ctx):
     post(app, "/api/camera-settings", {"led": "off"}, status=400)
     post(app, "/api/camera-settings", {}, status=400)
     assert ctl.calls == []
+
+
+def test_video_format_change_makes_the_live_probe_again(tmp_path):
+    class Hub:
+        forgotten = 0
+
+        def forget_codecs(self):
+            Hub.forgotten += 1
+    ctl = FakeControl()
+    cfg = Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
+    app = TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState(), control=ctl,
+                           live_hub=Hub()), extra_environ=LOCAL)
+    post(app, "/api/camera-settings", {"led": False})
+    assert Hub.forgotten == 0
+    post(app, "/api/camera-settings", {"h264": True})
+    assert Hub.forgotten == 1 and ctl.calls[-1] == ("set", "h264", True)

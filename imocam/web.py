@@ -272,6 +272,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
             json_error(400, "un seul réglage caméra à la fois, vrai ou faux")
         (key, value), = body.items()
         run(lambda: control.set_camera_setting(key, value))
+        if key == "h264":  # the HD stream changes format: the live checks it again
+            live_hub.forget_codecs()
         return done()
 
     @app.get("/api/sdcard")

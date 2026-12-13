@@ -3,7 +3,7 @@ import time
 
 from imocam import live
 from imocam.config import Config
-from imocam.live import LiveBusy, LiveLimiter, LiveRelay, RelayHub, live_command
+from imocam.live import LiveBusy, LiveLimiter, LiveRelay, RelayHub, live_command, probe_codec
 from tests.fmp4_helpers import INIT, frag
 
 
@@ -213,7 +213,8 @@ class FakeRelay:
 
 def test_hub_one_relay_per_quality():
     made = []
-    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1],
+                   probe=lambda cfg, q: "hevc")
     cfg = Config(camera_ip="192.168.1.18", password="pw")
     for q in ("sub", "sub", "main"):
         assert list(hub.stream(cfg, q)) == [b"x"]
@@ -222,7 +223,8 @@ def test_hub_one_relay_per_quality():
 
 def test_hub_replaces_relay_when_ip_changes():
     made = []
-    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1],
+                   probe=lambda cfg, q: "hevc")
     list(hub.stream(Config(camera_ip="192.168.1.18", password="pw"), "sub"))
     list(hub.stream(Config(camera_ip="192.168.1.20", password="pw"), "sub"))
     assert len(made) == 2 and made[0].stopped and not made[1].stopped
@@ -272,8 +274,74 @@ def test_start_timeout_kills_ffmpeg_at_once():
 
 def test_hub_stop_all_stops_every_relay():
     made = []
-    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1])
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1],
+                   probe=lambda cfg, q: "hevc")
     cfg = Config(camera_ip="192.168.1.18", password="pw")
     list(hub.stream(cfg, "sub")), list(hub.stream(cfg, "main"))
     hub.stop_all()
     assert len(made) == 2 and all(r.stopped for r in made)
+
+
+def test_bsf_follows_the_codec():
+    cfg = Config(camera_ip="192.168.1.12", password="pw")
+    main = live_command(cfg, "main", "h264")
+    assert main[main.index("-bsf:v") + 1] == "h264_metadata"
+
+
+def test_probe_codec_reads_ffprobe():
+    cfg = Config(camera_ip="192.168.1.12", password="pw")
+    calls = []
+
+    class Out:
+        def __init__(self, text):
+            self.stdout = text
+
+    def run(text):
+        return lambda cmd, **kw: calls.append(cmd) or Out(text)
+    assert probe_codec(cfg, "main", run=run("h264\n")) == "h264"
+    assert probe_codec(cfg, "main", run=run("hevc\n")) == "hevc"
+    assert calls[0][0].endswith("ffprobe.exe")
+    calls.clear()
+    assert probe_codec(cfg, "sub", run=run("hevc")) == "h264" and calls == []
+
+
+def test_probe_codec_falls_back_when_ffprobe_fails():
+    def run(cmd, **kw):
+        raise OSError("no ffprobe")
+    assert probe_codec(Config(camera_ip="x", password="p"), "main", run=run) == "hevc"
+
+
+class EmptyRelay(FakeRelay):
+    def subscribe(self):
+        return iter(())
+
+
+def test_hub_uses_the_probed_codec_once():
+    made, probes = [], []
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(FakeRelay(cmd)) or made[-1],
+                   probe=lambda cfg, q: probes.append(q) or "h264")
+    cfg = Config(camera_ip="192.168.1.18", password="pw")
+    list(hub.stream(cfg, "main")), list(hub.stream(cfg, "main"))
+    assert probes == ["main"] and "h264_metadata" in made[0].command and len(made) == 1
+
+
+def test_hub_probes_again_after_an_empty_stream():
+    made, answers = [], ["hevc", "h264"]
+    relays = [EmptyRelay, FakeRelay]
+    hub = RelayHub(make_relay=lambda cmd, name: made.append(relays[len(made)](cmd)) or made[-1],
+                   probe=lambda cfg, q: answers.pop(0))
+    cfg = Config(camera_ip="192.168.1.18", password="pw")
+    assert list(hub.stream(cfg, "main")) == []        # camera switched to H.264: ffmpeg fails
+    assert list(hub.stream(cfg, "main")) == [b"x"]    # probed again, new command
+    assert "h264_metadata" in made[1].command and made[0].stopped
+
+
+def test_forget_codecs_makes_the_next_stream_probe():
+    probes = []
+    hub = RelayHub(make_relay=lambda cmd, name: FakeRelay(cmd),
+                   probe=lambda cfg, q: probes.append(q) or "hevc")
+    cfg = Config(camera_ip="192.168.1.18", password="pw")
+    list(hub.stream(cfg, "main"))
+    hub.forget_codecs()
+    list(hub.stream(cfg, "main"))
+    assert probes == ["main", "main"]

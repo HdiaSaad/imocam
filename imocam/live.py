@@ -15,6 +15,7 @@ import logging
 import queue
 import subprocess
 import threading
+from pathlib import Path
 import time
 from contextlib import contextmanager
 from typing import Callable, Iterator
@@ -52,11 +53,30 @@ class LiveLimiter:
             self._sem.release()
 
 
-def live_command(cfg: Config, quality: str) -> list[str]:
+def probe_codec(cfg: Config, quality: str, run=subprocess.run) -> str:
+    """"h264" or "hevc": what the camera sends now (the HD stream can be either, see the
+    "Vidéo compatible" camera setting). The light stream is always H.264."""
+    if quality == "sub":
+        return "h264"
+    ffprobe = Path(cfg.ffmpeg_path).with_name("ffprobe.exe")
+    try:
+        out = run([str(ffprobe), "-v", "error", "-rtsp_transport", "tcp", "-timeout", "5000000",
+                   "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+                   rtsp_url(cfg, QUALITIES[quality])],
+                  capture_output=True, text=True, timeout=15,
+                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return "h264" if out.stdout.strip() == "h264" else "hevc"
+    except Exception:  # no ffprobe, camera away: the camera's default
+        log.warning("codec probe failed for %s, assuming HEVC", quality)
+        return "hevc"
+
+
+def live_command(cfg: Config, quality: str, codec: str | None = None) -> list[str]:
     # The camera pads its parameter sets with zero bytes, which the MP4 muxer miscounts
     # (unplayable output: bad NAL sizes on H.264, RPS errors on H.265). The *_metadata
     # filters rewrite those units cleanly without touching the video.
-    bsf = ["-bsf:v", "h264_metadata" if quality == "sub" else "hevc_metadata"]
+    codec = codec or ("h264" if quality == "sub" else "hevc")
+    bsf = ["-bsf:v", f"{codec}_metadata"]
     # -timeout (µs): give up if the camera stops sending, so a vanished camera
     # releases the viewer slot instead of blocking forever.
     # -fflags nobuffer + one fragment per frame: each frame reaches the browser at once
@@ -229,13 +249,18 @@ class RelayHub:
     or password), which ends its viewers' streams (their pages reconnect)."""
 
     def __init__(self, make_relay: Callable[[list[str], str], LiveRelay] =
-                 lambda command, name: LiveRelay(command, name=name)):
-        self._make = make_relay
+                 lambda command, name: LiveRelay(command, name=name),
+                 probe: Callable[[Config, str], str] = probe_codec):
+        self._make, self._probe = make_relay, probe
         self._relays: dict[str, LiveRelay] = {}
+        self._codecs: dict[str, str] = {}  # probed once, again after a stream gave nothing
         self._lock = threading.Lock()
 
     def stream(self, cfg: Config, quality: str) -> Iterator[bytes]:
-        command = live_command(cfg, quality)
+        codec = self._codecs.get(quality)
+        if codec is None:
+            codec = self._codecs[quality] = self._probe(cfg, quality)
+        command = live_command(cfg, quality, codec)
         with self._lock:
             relay = self._relays.get(quality)
             if relay is not None and relay.command != command:
@@ -243,7 +268,24 @@ class RelayHub:
                 relay = None
             if relay is None:
                 relay = self._relays[quality] = self._make(command, quality)
-        return relay.subscribe()
+        return self._watch(relay.subscribe(), quality)
+
+    def _watch(self, frames: Iterator[bytes], quality: str) -> Iterator[bytes]:
+        got = False
+        try:
+            for frame in frames:
+                got = True
+                yield frame
+        finally:
+            if not got:  # nothing came: the codec may have changed, probe next time
+                self._codecs.pop(quality, None)
+            close = getattr(frames, "close", None)
+            if close:
+                close()
+
+    def forget_codecs(self) -> None:
+        """The camera's video format was changed: probe again on the next stream."""
+        self._codecs.clear()
 
     def stop_all(self) -> None:
         """At exit: no ffmpeg may outlive imocam."""
