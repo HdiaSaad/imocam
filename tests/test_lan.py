@@ -1,10 +1,13 @@
 """Access from the home network (192.168.1.x): password required, localhost unchanged."""
+from dataclasses import replace
+
 import pytest
 from webtest import TestApp
 
 from imocam import live
 from imocam.config import Config
 from imocam.index import ClipIndex
+from imocam.settings import Settings
 from imocam.state import ServiceState
 from imocam.web import make_app
 
@@ -15,7 +18,7 @@ PW = "correct horse battery"
 
 def lan_cfg(tmp_path, pw=PW):
     return Config(camera_ip="192.168.1.12", password="campw", data_dir=tmp_path,
-                  lan_ip="192.168.1.9", web_password=pw)
+                  lan_ip="192.168.1.9", web_password=pw, lan_access=True)
 
 
 @pytest.fixture
@@ -134,3 +137,53 @@ def test_logout_revokes_the_session_server_side(tmp_path):
     a.get("/api/status", headers={"Cookie": stolen}, status=401)  # a copy no longer works
     app().get("/api/status", headers={"Cookie": stolen}, status=401)  # even after a restart
     app().get("/api/status", headers={"Cookie": other}, status=200)  # other devices stay in
+
+
+def test_lan_refused_when_access_off(tmp_path):
+    cfg = replace(lan_cfg(tmp_path), lan_access=False)
+    app = TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState()), extra_environ=LAN)
+    app.get("/login", status=403)
+    app.get("/api/status", status=403)
+    app.post("/login", {"password": PW}, headers=ORIGIN, status=403)
+
+
+def test_lan_live_stops_when_access_switched_off(tmp_path):
+    settings = Settings(replace(lan_cfg(tmp_path), lan_access=False))
+    settings.update({"lan_access": True})
+    closed = []
+
+    class Hub:
+        def stream(self, cfg, quality):
+            try:
+                yield b"1"
+                settings.update({"lan_access": False})  # owner switches it off mid-stream
+                yield b"2"
+                yield b"3"
+            finally:
+                closed.append(True)
+
+    app = TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState(),
+                           settings=settings, live_hub=Hub()), extra_environ=LAN)
+    cookie = session_cookie(login(app))
+    r = app.get("/live/sub.mp4", headers={"Cookie": cookie}, status=200)
+    assert r.body == b"1" and closed == [True]
+
+
+def test_local_live_unaffected_by_access_off(tmp_path):
+    class Hub:
+        def stream(self, cfg, quality):
+            yield from (b"1", b"2")
+
+    app = TestApp(make_app(replace(lan_cfg(tmp_path), lan_access=False),
+                           ClipIndex(tmp_path / "i.db"), ServiceState(), live_hub=Hub()),
+                  extra_environ={"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8765"})
+    assert app.get("/live/sub.mp4").body == b"12"
+
+
+def test_window_show_refused_from_lan(tmp_path):
+    calls = []
+    app = TestApp(make_app(lan_cfg(tmp_path), ClipIndex(tmp_path / "i.db"), ServiceState(),
+                           show_window=lambda: calls.append(1)), extra_environ=LAN)
+    cookie = session_cookie(login(app))
+    app.post("/api/window/show", headers={**ORIGIN, "Cookie": cookie}, status=403)
+    assert calls == []

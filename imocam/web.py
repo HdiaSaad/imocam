@@ -29,12 +29,16 @@ class _Body:
     """Response body that closes the live generator (and so kills ffmpeg) when the
     server finishes with it, e.g. when the browser disconnects."""
 
-    def __init__(self, first: bytes, gen):
-        self.first, self.gen = first, gen
+    def __init__(self, first: bytes, gen, keep_going: Callable[[], bool] = lambda: True):
+        self.first, self.gen, self.keep_going = first, gen, keep_going
 
     def __iter__(self):
         yield self.first
-        yield from self.gen
+        for chunk in self.gen:
+            if not self.keep_going():  # LAN access switched off: this viewer stops here
+                self.gen.close()
+                return
+            yield chunk
 
     def close(self):
         self.gen.close()
@@ -47,7 +51,8 @@ PUBLIC_PATHS = ("/login", "/static/style.css")
 def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
              verify_ip: Callable[[str], bool] | None = None, control=None,
              settings: Settings | None = None,
-             live_hub: RelayHub | None = None) -> bottle.Bottle:
+             live_hub: RelayHub | None = None,
+             show_window: Callable[[], None] | None = None) -> bottle.Bottle:
     app = bottle.Bottle()
     data_dir = Path(cfg.data_dir).resolve()
     clips_root = data_dir / "clips"
@@ -76,6 +81,8 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
             o_host = origin.split("://", 1)[-1].rsplit(":", 1)[0]
             if o_host not in allowed_hosts:
                 bottle.abort(403, "forbidden origin")
+        if not is_local() and not current().lan_access:
+            bottle.abort(403, "accès réseau désactivé")
         if is_local() or bottle.request.path in PUBLIC_PATHS:
             return
         if auth is None or not auth.valid(bottle.request.get_cookie(COOKIE)):
@@ -142,7 +149,9 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
             bottle.abort(502, "camera stream unavailable")
         bottle.response.content_type = "video/mp4"
         bottle.response.set_header("Cache-Control", "no-store")
-        return _Body(first, gen)
+        if is_local():
+            return _Body(first, gen)
+        return _Body(first, gen, keep_going=lambda: current().lan_access)
 
     @app.get("/api/snapshot")
     def snapshot():
@@ -187,6 +196,15 @@ def make_app(cfg: Config, index: ClipIndex, state: ServiceState,
     def done():
         bottle.response.status = 204
         return ""
+
+    @app.post("/api/window/show")
+    def window_show():
+        if show_window is None:
+            bottle.abort(404, "not found")
+        if not is_local():
+            bottle.abort(403, "this PC only")
+        show_window()
+        return done()
 
     @app.post("/api/ptz")
     def ptz():

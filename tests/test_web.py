@@ -178,3 +178,16 @@ def test_status_reports_version(ctx):
     *_, app = ctx
     assert app.get("/api/status").json["version"] == imocam.__version__
     assert imocam.__version__.count(".") == 2
+
+
+def test_window_show_endpoint(tmp_path):
+    calls = []
+    cfg = Config(camera_ip="192.168.1.12", password="pw", data_dir=tmp_path)
+    app = TestApp(make_app(cfg, ClipIndex(tmp_path / "i.db"), ServiceState(),
+                           show_window=lambda: calls.append(1)), extra_environ=LOCAL)
+    app.post("/api/window/show", status=204)
+    assert calls == [1]
+
+
+def test_window_show_404_without_window(ctx):
+    ctx[3].post("/api/window/show", status=404)
