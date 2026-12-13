@@ -1,72 +1,70 @@
 # imocam
 
-Visionneuse privée pour caméra **IMOU / Dahua** (testée sur une IPC-S41F), sous Windows.
-Elle affiche le direct et copie les clips de mouvement de la carte SD vers le PC,
-**sans le cloud IMOU** : rien ne sort de chez toi.
+Private viewer for **IMOU / Dahua** cameras on Windows (tested with an IPC-S41F).
+It shows the live view and copies motion clips from the camera's SD card to the PC,
+**without the IMOU cloud**: nothing leaves your home.
 
-## Fonctions
+## Features
 
-- **Application avec sa propre fenêtre** (moteur WebView2 de Windows 11) et une icône
-  près de l'horloge : ouvrir, notifications, redémarrer, quitter. Fermer la fenêtre
-  laisse imocam tourner en arrière-plan.
-- **Direct HD ou Léger**, partagé : plusieurs écrans regardent le même flux sans
-  surcharger la caméra, et le retour sur la fenêtre est instantané.
-- **Copie automatique des clips** de la carte SD vers le PC, avec une limite d'espace
-  disque (les plus anciens sont supprimés au-delà).
-- **Enregistrements** : clips par jour, lecture, téléchargement, suppression.
-- **Contrôle de la caméra** : orientation (PTZ), capture HD, projecteur, état du suivi de mouvement.
-- **Réglages caméra** : détection humain / véhicule, voyant LED, live rapide,
-  vidéo compatible H.264 (lisible partout).
-- **Notification Windows** à chaque détection (option).
-- **Accès depuis les autres appareils** du réseau local, désactivé par défaut,
-  protégé par mot de passe.
+- **Desktop app with its own window** (Windows 11 WebView2) and a tray icon: open,
+  notifications, restart, quit. Closing the window keeps imocam running in the background.
+- **HD or Light live view**, shared: several screens watch one stream without loading the
+  camera, and coming back to the window is instant.
+- **Automatic clip copy** from the SD card to the PC, with a disk-space cap (oldest clips
+  are removed beyond it).
+- **Recordings**: clips by day, playback, download, delete.
+- **Camera control**: pan/tilt (PTZ), HD snapshot, spotlight, motion-tracking status.
+- **Camera settings**: human / vehicle detection, status LED, fast live start,
+  compatible video (H.264, plays everywhere).
+- **Windows notification** on each detection (optional).
+- **Access from other devices** on the home network: off by default, password-protected.
 
-## Installation
+The interface is in French.
 
-Prérequis : Windows 10/11, Python 3.12, [ffmpeg](https://ffmpeg.org/) et l'application
-IMOU pour PC (pour récupérer la DLL du SDK Dahua, qui n'est pas incluse ici).
+## Install
 
-1. `python -m venv .venv` puis `.venv\Scripts\python -m pip install -r requirements.txt`
-2. `copy config.example.toml config.toml`, puis renseigner l'IP, le mot de passe
-   (code de sécurité sur l'étiquette), le numéro de série et l'adresse MAC de la caméra,
-   ainsi que le chemin de ffmpeg. `config.toml` n'est jamais versionné.
-3. `.\scripts\setup_sdk.ps1` : copie `dhnetsdk.dll` depuis l'installation IMOU.
-4. `.venv\Scripts\python -m imocam --show` : imocam s'ouvre dans sa fenêtre.
-   Sans WebView2, il s'ouvre dans le navigateur (http://127.0.0.1:8765).
+Requirements: Windows 10/11, Python 3.12, [ffmpeg](https://ffmpeg.org/) and the IMOU PC
+app (to copy the Dahua SDK DLL, which is not included here).
 
-Options :
+1. `python -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`
+2. `copy config.example.toml config.toml`, then fill in the camera's IP, password
+   (safety code on its label), serial number and MAC address, and the ffmpeg path.
+   `config.toml` is never committed.
+3. `.\scripts\setup_sdk.ps1`: copies `dhnetsdk.dll` from the IMOU install.
+4. `.venv\Scripts\python -m imocam --show`: imocam opens in its window. Without
+   WebView2 it opens in the browser (http://127.0.0.1:8765).
 
-- `.\scripts\install_autostart.ps1` : démarrage à l'ouverture de session (icône seule).
-- `.\scripts\install_shortcuts.ps1` : raccourcis « imocam » sur le bureau et dans le menu Démarrer.
+Optional:
 
-## Accès depuis les autres appareils
+- `.\scripts\install_autostart.ps1`: start at logon (tray icon only).
+- `.\scripts\install_shortcuts.ps1`: "imocam" shortcuts on the desktop and in the Start menu.
 
-Désactivé par défaut : seul ce PC voit la caméra. Pour l'activer :
+## Access from other devices
 
-1. Dans `config.toml`, mettre l'IP fixe du PC dans `lan_ip` et un `web_password`
-   d'au moins 10 caractères.
-2. Ouvrir le port une fois, dans un PowerShell administrateur :
-   `.\scripts\allow_lan.ps1 -LanIp <ip du PC>` (`deny_lan.ps1` pour le refermer).
-3. Activer « Accès depuis les autres appareils » dans Paramètres. Les autres appareils
-   ouvrent `http://<ip du PC>:8765` et donnent le mot de passe.
+Off by default: only this PC sees the camera. To turn it on:
 
-## Sécurité
+1. In `config.toml`, set `lan_ip` to the PC's fixed IP and a `web_password` of at least
+   10 characters.
+2. Open the port once, in an administrator PowerShell:
+   `.\scripts\allow_lan.ps1 -LanIp <PC ip>` (`deny_lan.ps1` closes it again).
+3. Turn on "Accès depuis les autres appareils" in Paramètres. Other devices open
+   `http://<PC ip>:8765` and enter the password.
 
-- Le serveur n'écoute que sur ce PC (`127.0.0.1`), plus l'IP locale seulement quand
-  l'accès réseau est activé. Il n'est jamais exposé à Internet.
-- Les requêtes venant d'autres sites, et le DNS rebinding, sont refusés.
-  Les connexions sur le réseau local demandent un mot de passe, avec un blocage
-  après plusieurs échecs.
-- Les mots de passe restent dans `config.toml` et sont masqués dans les journaux.
-- imocam ne se connecte qu'à la caméra dont l'adresse MAC correspond.
+## Security
 
-## Développement
+- The server listens on this PC only (`127.0.0.1`), plus the LAN IP only while access
+  from other devices is on. It is never exposed to the Internet.
+- Cross-site requests and DNS rebinding are refused. LAN connections need the password,
+  with a lockout after repeated failures.
+- Passwords stay in `config.toml` and are masked in the logs.
+- imocam only logs in to the device whose MAC address matches.
 
-`.venv\Scripts\python -m pip install -r requirements-dev.txt` puis
-`.venv\Scripts\python -m pytest -q`. Les documents de conception et les plans
-sont dans `docs/superpowers/`.
+## Development
 
-## Avertissement
+`.venv\Scripts\python -m pip install -r requirements-dev.txt` then
+`.venv\Scripts\python -m pytest -q`. Design documents and plans are in `docs/superpowers/`.
 
-Projet personnel, non affilié à IMOU ni à Dahua. Le SDK Dahua appartient à son éditeur
-et n'est pas distribué ici.
+## Disclaimer
+
+Personal project, not affiliated with IMOU or Dahua. The Dahua SDK belongs to its
+publisher and is not distributed here.
