@@ -54,13 +54,21 @@ def light_on_tables(scheme: list, lighting: list) -> tuple[list, list]:
     return scheme, lighting
 
 
-CAMERA_SETTINGS = ("human", "vehicle", "led", "fast_live")
+CAMERA_SETTINGS = ("human", "vehicle", "led", "fast_live", "h264")
 SLOW_GOP_SECONDS = 4  # the camera's own keyframe interval (48 @ 12 fps, 60 @ 15 fps)
 
 
 def _one(table):
     """Configs come as one table or as a per-channel list: channel 0 is this camera."""
     return table[0] if isinstance(table, list) else table
+
+
+def _hd_videos(encode):
+    """The main (HD) stream's Video settings: the recordings and the HD live."""
+    for entry in _one(encode).get("MainFormat") or []:
+        v = entry.get("Video") or {}
+        if "Compression" in v:
+            yield v
 
 
 def _videos(encode):
@@ -266,13 +274,16 @@ class CameraControl:
     # -- camera settings panel (Paramètres) ------------------------------------------
 
     def camera_settings(self) -> dict:
-        """What the camera has now: human / vehicle detection, status LED, fast live start."""
+        """What the camera has now: human / vehicle detection, status LED, fast live start,
+        HD in H.264."""
         def read(c):
+            encode = c.get_config("Encode")
             smart = _one(c.get_config("SmartMotionDetect"))
             return {"human": bool(smart["ObjectTypes"].get("Human")),
                     "vehicle": bool(smart["ObjectTypes"].get("Vehicle")),
                     "led": bool(_one(c.get_config("LightGlobal")).get("Enable")),
-                    "fast_live": all(v["GOP"] <= v["FPS"] for v in _videos(c.get_config("Encode")))}
+                    "fast_live": all(v["GOP"] <= v["FPS"] for v in _videos(encode)),
+                    "h264": all(v["Compression"] == "H.264" for v in _hd_videos(encode))}
         return self._call(read)
 
     def set_camera_setting(self, key: str, value: bool) -> None:
@@ -293,6 +304,11 @@ class CameraControl:
                 table = c.get_config("LightGlobal")
                 _one(table)["Enable"] = value
                 c.set_config("LightGlobal", table)
+            elif key == "h264":  # HD in H.264 (readable everywhere), same bitrate, or back to H.265
+                table = c.get_config("Encode")
+                for v in _hd_videos(table):
+                    v["Compression"] = "H.264" if value else "H.265"
+                c.set_config("Encode", table)
             else:  # fast_live: a keyframe every second instead of every 4 s
                 table = c.get_config("Encode")
                 for v in _videos(table):

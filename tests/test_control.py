@@ -387,8 +387,10 @@ SMART = {"Enable": False, "Sensitivity": "High", "ObjectTypes": {"Human": False,
          "EventHandler": {"LightingLink": {"Enable": False}, "VoiceEnable": False}}
 
 
-def encode(main_gop=48, sub_gop=60):
-    return [{"MainFormat": [{"Video": {"FPS": 12, "GOP": main_gop, "BitRate": 1536}, "AudioEnable": False}],
+def encode(main_gop=48, sub_gop=60, main_codec="H.265"):
+    return [{"MainFormat": [{"Video": {"Compression": main_codec, "FPS": 12, "GOP": main_gop,
+                                       "BitRate": 1536}, "AudioEnable": False},
+                            {"Video": {"Compression": main_codec, "FPS": 12, "GOP": main_gop}}],
              "ExtraFormat": [{"Video": {"FPS": 15, "GOP": sub_gop, "BitRate": 512}},
                              {"Video": {"FPS": 15, "GOP": sub_gop}}],
              "SnapFormat": [{"Video": {"Width": 1920}}]}]
@@ -403,7 +405,8 @@ def settings_cam():
 
 def test_camera_settings_read(tmp_path):
     ctl, _ = make(tmp_path, settings_cam())
-    assert ctl.camera_settings() == {"human": False, "vehicle": False, "led": True, "fast_live": False}
+    assert ctl.camera_settings() == {"human": False, "vehicle": False, "led": True,
+                                     "fast_live": False, "h264": False}
 
 
 def test_human_vehicle_enable_follows_either(tmp_path):
@@ -441,3 +444,12 @@ def test_unknown_camera_setting_rejected(tmp_path):
     with pytest.raises(ValueError):
         ctl.set_camera_setting("siren", True)
     assert cam.sets == []
+
+
+def test_h264_switches_the_hd_stream_and_back(tmp_path):
+    ctl, cam = make(tmp_path, settings_cam())
+    ctl.set_camera_setting("h264", True)
+    assert cam.configs["Encode"] == encode(main_codec="H.264")  # same bitrate, sub untouched
+    assert ctl.camera_settings()["h264"] is True
+    ctl.set_camera_setting("h264", False)
+    assert cam.configs["Encode"] == encode()

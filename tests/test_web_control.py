@@ -44,7 +44,7 @@ class FakeControl:
         return {"human": False, "vehicle": True, "led": True, "fast_live": False}
 
     def set_camera_setting(self, key, value):
-        if key not in ("human", "vehicle", "led", "fast_live"):
+        if key not in ("human", "vehicle", "led", "fast_live", "h264"):
             raise ValueError(key)
         self._do("set", key, value)
 
