@@ -58,6 +58,24 @@ def on_screen(g: Geometry, screens: list[tuple[int, int, int, int]]) -> bool:
     return False
 
 
+def hook_page_fullscreen(form) -> bool:
+    """WebView2 only fills the window when the page goes full screen (live, clip player):
+    make the window itself full screen and back. True when hooked, False if already done."""
+    if getattr(form, "_imocam_fullscreen_hooked", False):
+        return False
+    core = form.webview.CoreWebView2
+
+    def changed(sender, _args):
+        try:
+            if bool(sender.ContainsFullScreenElement) != bool(form.is_fullscreen):
+                form.toggle_fullscreen()
+        except Exception:
+            log.exception("full screen sync failed")
+    core.ContainsFullScreenElementChanged += changed
+    form._imocam_fullscreen_hooked = True
+    return True
+
+
 def request_show(web_port: int, timeout: float = 3.0, opener=urllib.request.urlopen) -> bool:
     """Ask the imocam already running to show its window (second launch, shortcut)."""
     req = urllib.request.Request(f"http://127.0.0.1:{web_port}/api/window/show",
@@ -115,6 +133,7 @@ class AppWindow:
         self._window.events.maximized += self._on_maximized
         self._window.events.minimized += self._on_minimized
         self._window.events.restored += self._on_restored
+        self._window.events.loaded += self._on_loaded
 
         def ready():
             if show_at_start or self._show_pending:
@@ -163,6 +182,20 @@ class AppWindow:
             log.exception("window destroy failed")
 
     # -- helpers ---------------------------------------------------------------------------
+
+    def _on_loaded(self, *args):
+        form = self._window.native
+
+        def hook():  # WebView2 objects may only be touched on the window's own thread
+            try:
+                hook_page_fullscreen(form)
+            except Exception:
+                log.exception("page full screen not hooked")
+        try:
+            from System import Action  # type: ignore
+            form.Invoke(Action(hook))
+        except Exception:
+            log.exception("page full screen not hooked")
 
     def _on_maximized(self, *args):
         self._maximized, self._minimized = True, False

@@ -136,3 +136,40 @@ def test_closing_hides_the_window(tmp_path):
     w._on_closing()
     queued[0]()
     assert not w.visible and w._window.calls[-1] == "hide"
+
+
+class FakeEvent(list):
+    def __iadd__(self, fn):
+        self.append(fn)
+        return self
+
+
+class FakeCore:
+    def __init__(self):
+        self.ContainsFullScreenElement = False
+        self.ContainsFullScreenElementChanged = FakeEvent()
+
+
+class FakeForm:
+    def __init__(self):
+        self.is_fullscreen, self.toggles = False, 0
+        self.webview = type("W", (), {})()
+        self.webview.CoreWebView2 = FakeCore()
+
+    def toggle_fullscreen(self):
+        self.toggles += 1
+        self.is_fullscreen = not self.is_fullscreen
+
+
+def test_page_full_screen_makes_the_window_full_screen(tmp_path):
+    from imocam.window import hook_page_fullscreen
+    form = FakeForm()
+    core = form.webview.CoreWebView2
+    assert hook_page_fullscreen(form) is True
+    assert hook_page_fullscreen(form) is False     # hooked once only
+    core.ContainsFullScreenElement = True          # page: requestFullscreen (button, double-click)
+    core.ContainsFullScreenElementChanged[0](core, None)
+    assert form.is_fullscreen
+    core.ContainsFullScreenElement = False         # page: Échap / exitFullscreen
+    core.ContainsFullScreenElementChanged[0](core, None)
+    assert not form.is_fullscreen and form.toggles == 2
