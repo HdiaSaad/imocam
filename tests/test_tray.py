@@ -66,3 +66,9 @@ def test_restart_argv_show(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.prefix", str(tmp_path))
     assert restart_argv(Path("config.toml"), show=True)[-1] == "--show"
     assert "--show" not in restart_argv(Path("config.toml"))
+
+
+def test_save_icon_writes_ico(tmp_path):
+    from imocam.tray import save_icon
+    save_icon(tmp_path / "sub" / "imocam.ico")
+    assert (tmp_path / "sub" / "imocam.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"

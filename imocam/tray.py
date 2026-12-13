@@ -40,6 +40,13 @@ def icon_image(online: bool) -> Image.Image:
     return img
 
 
+def save_icon(path: Path) -> None:
+    """imocam.ico for the window, the taskbar and the shortcuts."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    icon_image(True).save(path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+
+
 def restart_argv(config: Path, show: bool = False) -> list[str]:
     """The same imocam, started again by this venv's windowless Python (window reopened
     when it was open)."""

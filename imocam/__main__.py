@@ -25,7 +25,7 @@ from .notify import DetectionWatcher, detection_toast
 from .settings import Settings
 from .state import ServiceState
 from .sync import run_cycle
-from .tray import Tray, restart_argv
+from .tray import Tray, restart_argv, save_icon
 from .web import make_app
 from .window import AppWindow, request_show
 
@@ -149,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     hub = RelayHub()
     url = f"http://127.0.0.1:{cfg.web_port}/"
     data = Path(cfg.data_dir)
+    if not (data / "imocam.ico").exists():
+        try:
+            save_icon(data / "imocam.ico")
+        except OSError:
+            log.exception("imocam.ico not written")
     window = AppWindow(url, data / "window.json", icon=data / "imocam.ico")
     window_ok = window.available()
 
