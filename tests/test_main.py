@@ -149,3 +149,22 @@ def test_second_launch_when_running_imocam_does_not_answer(tmp_path, monkeypatch
     monkeypatch.setattr(m, "acquire_instance_lock", lambda d: None)
     monkeypatch.setattr(m, "request_show", lambda port: False)
     assert m.main(["--config", _config_file(tmp_path)]) == 1
+
+
+def test_stuck_imocam_is_reported_to_the_owner(tmp_path, monkeypatch):
+    from imocam import __main__ as m
+    told = []
+    monkeypatch.setattr(m, "acquire_instance_lock", lambda d: None)
+    monkeypatch.setattr(m, "request_show", lambda port: False)
+    monkeypatch.setattr(m, "tell", told.append)
+    assert m.main(["--config", _config_file(tmp_path), "--show"]) == 1
+    assert len(told) == 1 and "Redémarrer" in told[0]
+
+
+def test_tell_uses_a_message_box_without_console(monkeypatch):
+    from imocam import __main__ as m
+    boxes = []
+    monkeypatch.setattr(m.sys, "stdout", None)
+    monkeypatch.setattr(m, "_message_box", boxes.append)
+    m.tell("hello")
+    assert boxes == ["hello"]

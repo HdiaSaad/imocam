@@ -5,6 +5,7 @@ import argparse
 import logging
 import os
 import subprocess
+import sys
 import threading
 import webbrowser
 from datetime import datetime, timedelta
@@ -78,6 +79,22 @@ def listen_addresses(cfg) -> str:
     return f"127.0.0.1:{cfg.web_port}"
 
 
+def _message_box(text: str) -> None:
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, text, "imocam", 0x40)  # MB_ICONINFORMATION
+
+
+def tell(text: str) -> None:
+    """To the console, or in a message box when started without one (shortcut, pythonw)."""
+    if sys.stdout is not None:
+        print(text)
+        return
+    try:
+        _message_box(text)
+    except Exception:
+        log.warning(text)
+
+
 def make_control(cfg, state: ServiceState, watchdog: bool = True) -> CameraControl:
     """Controls use their own login, to the camera's current IP, after the MAC check."""
     def open_client():
@@ -126,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config(Path(args.config))
     except ConfigError as e:
-        print(f"imocam: {e}")
+        tell(f"imocam: {e}")
         return 2
 
     lock = (wait_for_instance_lock(cfg.data_dir, args.wait_lock) if args.wait_lock
@@ -134,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     if lock is None:  # already running: bring its window up (shortcut, second start)
         if request_show(cfg.web_port):
             return 0
-        print(f"imocam is already running (see http://127.0.0.1:{cfg.web_port})")
+        tell("imocam est déjà lancé mais ne répond pas. Utilise « Redémarrer » dans "
+             "l'icône imocam près de l'horloge, ou attends quelques secondes et réessaie.")
         return 1
     setup_logging(cfg.data_dir, [cfg.password, cfg.web_password])
     index = ClipIndex(Path(cfg.data_dir) / "imocam.db")
